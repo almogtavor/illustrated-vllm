@@ -31,6 +31,10 @@
   --hash-b: #b85c8e;
 
   --link: #2a5a9c;
+
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --serif: ui-serif, Georgia, "Times New Roman", Times, serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
 }
 
 * { box-sizing: border-box; }
@@ -40,14 +44,14 @@ html, body {
   padding: 0;
   background: var(--bg);
   color: var(--ink);
-  font-family: "Inter", "Helvetica Neue", system-ui, sans-serif;
+  font-family: var(--sans);
   font-size: 16px;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
 }
 
 code, .mono {
-  font-family: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+  font-family: var(--mono);
   font-size: 0.92em;
 }
 
@@ -79,6 +83,7 @@ a { color: var(--link); }
 }
 
 h1 {
+  font-family: var(--serif);
   font-size: clamp(3rem, 8vw, 6rem);
   line-height: 0.95;
   letter-spacing: -0.03em;
@@ -181,6 +186,7 @@ h1 .thin {
 }
 
 .step h2 {
+  font-family: var(--serif);
   font-size: clamp(1.6rem, 3vw, 2.4rem);
   line-height: 1.15;
   letter-spacing: -0.01em;
@@ -342,7 +348,7 @@ h1 .thin {
   background: var(--bg-soft);
   border-left: 3px solid var(--ink);
   border-radius: 2px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--mono);
   font-size: 0.82rem;
   color: var(--ink);
   white-space: pre-wrap;
@@ -389,7 +395,7 @@ h1 .thin {
 }
 
 .lbl {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--mono);
   font-size: 11px;
   fill: var(--ink);
 }
