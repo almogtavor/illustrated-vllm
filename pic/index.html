@@ -30,13 +30,12 @@
 <nav class="toc">
   <ol>
     <li><a href="#concepts">0 · concepts</a></li>
-    <li><a href="#t1">1 · pic_chunk_hash_invariant</a></li>
+    <li><a href="#t1">1 · recompute_ordering</a></li>
     <li><a href="#t2">2 · span_boundary_resets_chain</a></li>
     <li><a href="#t3">3 · same_chunk_across_requests</a></li>
     <li><a href="#t4">4 · pic_spans_preserve_prefix_caching</a></li>
     <li><a href="#t5">5 · partial_recompute_within_gap</a></li>
     <li><a href="#t6">6 · ll_full_equals_fr</a></li>
-    <li><a href="#t7">7 · recompute_ordering</a></li>
   </ol>
 </nav>
 
@@ -82,36 +81,41 @@
 </section>
 
 <!-- =========================================================
-     TEST 1 · test_pic_chunk_hash_invariant_across_positions
+     TEST 1 · legolink recompute ordering
      ========================================================= -->
 <section id="t1" class="step">
   <div class="step-head">
-    <span class="ribbon">test 1 · structural + e2e</span>
-    <h2>same chunk, two positions, one hash</h2>
-    <p class="claim">
-      Structural: <code>test_pic_chunk_hash_invariant_across_positions</code> -
-      pins the hash function (no LLM).<br/>
-      E2E: <code>test_pic_chunk_hash_invariant_across_positions_e2e</code> -
-      warms up the chunk alone, then verifies the warmup K/V slot is hit
-      by two requests that place the chunk at different positions
-      (position 16 in req_A, position 48 in req_B).
+    <span class="ribbon">test 1 · runtime · recompute ordering</span>
+    <h2>the gap recompute runs <em>before</em> the post-cross prefill and the decode</h2>
+    <p class="claim"><code>test_legolink_recompute_precedes_cross_tail_and_decode_e2e</code><br/>
+      One <code>LL-32</code> request, <code>gap_length = 2 · BLOCK_SIZE</code> so
+      the gap covers exactly the 2-block PIC span. The span is pre-warmed
+      standalone, so its cached K/V is <em>context-free</em>. On the cache hit
+      the gap recomputes the span against the real prefix; the cross-rooted
+      tail blocks then prefill fresh, and decode runs - both must consume the
+      <em>recomputed</em> span K/V, not the stale cached one.
     </p>
   </div>
 
   <div class="explainer">
     <p>
-      Request A places the chunk after a 1-block prefix (position 16).<br/>
-      Request B places the same chunk after a 3-block prefix (position 48).<br/>
-      Without PIC, the chunk's block hash would chain through different parents
-      and the two would differ. <strong>With <code>span_starts</code>,</strong>
-      the chunk's parent is dropped, so the hashes collide.
+      "Happens-after" is not directly observable, so the test proves it by
+      <strong>data dependency</strong>. A no-marker run of the same prompt is
+      the context-aware reference. The marked run's <code>cross-tail</code> K/V
+      and decoded top-K match that reference <em>only if</em> they were computed
+      on top of the recomputed span. If the cross-tail prefill or the decode had
+      run before the recompute, they would reflect the stale context-free span
+      and diverge. A premise guard first confirms the stale span K/V really does
+      differ from the context-aware span - otherwise the recompute is a no-op
+      and the test is vacuous.
     </p>
   </div>
 
   <div class="viz-wrap">
     <div id="viz-t1"></div>
     <div class="controls">
-      <button data-action="t1-toggle">toggle PIC on / off</button>
+      <button data-action="t1-step">▶ next step</button>
+      <button data-action="t1-reset">reset</button>
     </div>
     <div id="viz-t1-state" class="state"></div>
   </div>
@@ -320,47 +324,6 @@
       <button data-action="t6-reset">reset</button>
     </div>
     <div id="viz-t6-state" class="state"></div>
-  </div>
-</section>
-
-<!-- =========================================================
-     TEST 7 · legolink recompute ordering
-     ========================================================= -->
-<section id="t7" class="step">
-  <div class="step-head">
-    <span class="ribbon">test 7 · runtime · recompute ordering</span>
-    <h2>the gap recompute runs <em>before</em> the post-cross prefill and the decode</h2>
-    <p class="claim"><code>test_legolink_recompute_precedes_cross_tail_and_decode_e2e</code><br/>
-      One <code>LL-32</code> request, <code>gap_length = 2 · BLOCK_SIZE</code> so
-      the gap covers exactly the 2-block PIC span. The span is pre-warmed
-      standalone, so its cached K/V is <em>context-free</em>. On the cache hit
-      the gap recomputes the span against the real prefix; the cross-rooted
-      tail blocks then prefill fresh, and decode runs - both must consume the
-      <em>recomputed</em> span K/V, not the stale cached one.
-    </p>
-  </div>
-
-  <div class="explainer">
-    <p>
-      "Happens-after" is not directly observable, so the test proves it by
-      <strong>data dependency</strong>. A no-marker run of the same prompt is
-      the context-aware reference. The marked run's <code>cross-tail</code> K/V
-      and decoded top-K match that reference <em>only if</em> they were computed
-      on top of the recomputed span. If the cross-tail prefill or the decode had
-      run before the recompute, they would reflect the stale context-free span
-      and diverge. A premise guard first confirms the stale span K/V really does
-      differ from the context-aware span - otherwise the recompute is a no-op
-      and the test is vacuous.
-    </p>
-  </div>
-
-  <div class="viz-wrap">
-    <div id="viz-t7"></div>
-    <div class="controls">
-      <button data-action="t7-step">▶ next step</button>
-      <button data-action="t7-reset">reset</button>
-    </div>
-    <div id="viz-t7-state" class="state"></div>
   </div>
 </section>
 

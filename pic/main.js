@@ -146,181 +146,6 @@ function drawText(svg, x, y, text, klass = "lbl") {
 })();
 
 // =============================================================
-// TEST 1 · pic_chunk_hash_invariant_across_positions
-// Two requests, same chunk at different positions, hashes match.
-// Toggle PIC on/off to show the difference.
-// =============================================================
-const T1 = (function () {
-  const root = document.getElementById("viz-t1");
-  const stateEl = document.getElementById("viz-t1-state");
-
-  let picOn = true;
-
-  function render() {
-    const W = 980, H = 400;
-    const svg = svgRoot(root, W, H);
-
-    const blkW = 90, blkH = 34, gap = 64;
-    const yA = 60, yB = 260;
-
-    // helper: chain link between two adjacent blocks
-    // PIC ON  → dashed red line with "✗" in the middle (parent dropped)
-    // PIC OFF → solid blue line with "→" glyph in the middle (parent chained)
-    const drawChainLink = (xFrom, xTo, y) => {
-      const cx = (xFrom + xTo) / 2;
-      // base line spans the gap from prefix right-edge to chunk left-edge
-      el("path", {
-        d: `M ${xFrom + 2},${y} L ${xTo - 2},${y}`,
-        fill: "none",
-        stroke: picOn ? "var(--recomp)" : "var(--hash-a)",
-        "stroke-width": 2,
-        "stroke-dasharray": picOn ? "4 3" : "0",
-      }, svg);
-      if (picOn) {
-        // X mark - small white pad behind for legibility
-        el("circle", { cx, cy: y, r: 8, fill: "#fff" }, svg);
-        const r = 5;
-        el("line", {
-          x1: cx - r, y1: y - r, x2: cx + r, y2: y + r,
-          stroke: "var(--recomp)", "stroke-width": 2.5, "stroke-linecap": "round",
-        }, svg);
-        el("line", {
-          x1: cx - r, y1: y + r, x2: cx + r, y2: y - r,
-          stroke: "var(--recomp)", "stroke-width": 2.5, "stroke-linecap": "round",
-        }, svg);
-      } else {
-        // small triangle glyph at midpoint, pointing right
-        const r = 5;
-        el("polygon", {
-          points: `${cx - r},${y - r} ${cx + r},${y} ${cx - r},${y + r}`,
-          fill: "var(--hash-a)",
-        }, svg);
-      }
-      const labelText = picOn ? "parent ∅" : "parent →";
-      const t = el("text", {
-        x: cx, y: y - 14,
-        "text-anchor": "middle",
-        class: "lbl lbl-tiny lbl-soft",
-      }, svg);
-      t.textContent = labelText;
-    };
-
-    // Request A: 1 prefix block, then chunk at position 16
-    drawText(svg, 16, yA - 26, "Request A - prefix (1 block) + chunk", "lbl");
-    drawBlock(svg, 16, yA, blkW, blkH, "blk", "[0..15]");
-    drawBlock(svg, 16 + (blkW + gap), yA, blkW, blkH, "pic", "chunk");
-    drawChainLink(16 + blkW, 16 + blkW + gap, yA + blkH / 2);
-    el("path", {
-      d: `M ${16 + blkW + gap + blkW / 2},${yA + blkH} L ${16 + blkW + gap + blkW / 2},${yA + 70}`,
-      class: "hash-line",
-    }, svg);
-    const hashChunkA = picOn
-      ? fakeHash("chunk-pic")
-      : fakeHash("chunk-after-prefixA");
-    drawHashPill(svg, 16 + blkW + gap + blkW / 2, yA + 80, hashChunkA, "match-b");
-
-    // Request B: 3 prefix blocks, then chunk at position 48
-    drawText(svg, 16, yB - 26, "Request B - prefix (3 blocks, different content) + chunk", "lbl");
-    for (let i = 0; i < 3; i++) {
-      drawBlock(svg, 16 + i * (blkW + gap), yB, blkW, blkH, "blk", `[${i*16}..${i*16+15}]`);
-      // chain link between consecutive prefix blocks (always solid blue - those chain normally)
-      if (i > 0) {
-        const xFrom = 16 + (i - 1) * (blkW + gap) + blkW;
-        const xTo = 16 + i * (blkW + gap);
-        const cx = (xFrom + xTo) / 2;
-        const cy = yB + blkH / 2;
-        el("path", {
-          d: `M ${xFrom + 2},${cy} L ${xTo - 2},${cy}`,
-          fill: "none",
-          stroke: "var(--hash-a)",
-          "stroke-width": 2,
-        }, svg);
-        const r = 5;
-        el("polygon", {
-          points: `${cx - r},${cy - r} ${cx + r},${cy} ${cx - r},${cy + r}`,
-          fill: "var(--hash-a)",
-        }, svg);
-      }
-    }
-    drawBlock(svg, 16 + 3 * (blkW + gap), yB, blkW, blkH, "pic", "chunk");
-    drawChainLink(16 + 3 * (blkW + gap) - gap + blkW, 16 + 3 * (blkW + gap), yB + blkH / 2);
-    el("path", {
-      d: `M ${16 + 3 * (blkW + gap) + blkW / 2},${yB + blkH} L ${16 + 3 * (blkW + gap) + blkW / 2},${yB + 70}`,
-      class: "hash-line",
-    }, svg);
-    const hashChunkB = picOn
-      ? fakeHash("chunk-pic")
-      : fakeHash("chunk-after-prefixB");
-    drawHashPill(svg, 16 + 3 * (blkW + gap) + blkW / 2, yB + 80, hashChunkB, "match-b");
-
-    // arc connecting the two chunk-hash pills - routes far right of all blocks
-    // so it never crosses Request B's row.
-    const pillAx = 16 + blkW + gap + blkW / 2;
-    const pillBx = 16 + 3 * (blkW + gap) + blkW / 2;
-    const pillAy = yA + 80;        // 140
-    const pillBy = yB + 80;        // 340
-    const arcX = W - 60;           // 920 - far-right corridor, clear of all blocks
-    if (picOn) {
-      el("path", {
-        d: `M ${pillAx + 42},${pillAy}
-            C ${arcX},${pillAy} ${arcX},${pillBy}
-              ${pillBx + 42},${pillBy}`,
-        fill: "none",
-        stroke: "var(--hash-b)",
-        "stroke-width": 2,
-        "stroke-dasharray": "5 3",
-      }, svg);
-      const labelT = el("text", {
-        x: arcX - 6, y: (pillAy + pillBy) / 2,
-        "text-anchor": "end",
-        class: "lbl",
-      }, svg);
-      labelT.textContent = "identical hash";
-      const labelT2 = el("text", {
-        x: arcX - 6, y: (pillAy + pillBy) / 2 + 16,
-        "text-anchor": "end",
-        class: "lbl lbl-soft",
-      }, svg);
-      labelT2.textContent = "(PIC fan-in)";
-    } else {
-      const labelT = el("text", {
-        x: arcX - 6, y: (pillAy + pillBy) / 2,
-        "text-anchor": "end",
-        class: "lbl",
-      }, svg);
-      labelT.textContent = "✗ different hashes";
-      const labelT2 = el("text", {
-        x: arcX - 6, y: (pillAy + pillBy) / 2 + 16,
-        "text-anchor": "end",
-        class: "lbl lbl-soft",
-      }, svg);
-      labelT2.textContent = "(chained from different prefixes)";
-    }
-
-    // span_starts annotation
-    drawText(svg, 16, H - 16,
-      picOn
-        ? "span_starts = [16] in A, [48] in B  →  chunk's parent dropped before hashing"
-        : "span_starts = None  →  chunk hash chains through prefix",
-      "lbl lbl-soft");
-
-    stateEl.textContent =
-      `req_a.block_hashes[1] = ${hashChunkA}\n` +
-      `req_b.block_hashes[3] = ${hashChunkB}\n` +
-      `assert ${hashChunkA === hashChunkB ? "PASS" : "FAIL"}  ` +
-      `(req_a.block_hashes[1] == req_b.block_hashes[3])`;
-  }
-
-  document.querySelector('[data-action="t1-toggle"]').addEventListener("click", () => {
-    picOn = !picOn;
-    render();
-  });
-
-  render();
-  return { render };
-})();
-
-// =============================================================
 // TEST 2 · span_boundary_resets_block_hash_chain_e2e
 // 4-block prompt; slider chooses span_starts position.
 // Top row: warmup'd chunk slot. Middle row: baseline (no spans) - hashes
@@ -1118,13 +943,13 @@ const T6 = (function () {
 })();
 
 // =============================================================
-// TEST 7 · legolink recompute ordering
+// TEST 1 · legolink recompute ordering
 // One LL-32 request: the gap recompute of the PIC span runs before
 // the cross-tail prefill and the decode, both of which consume it.
 // =============================================================
 const T7 = (function () {
-  const root = document.getElementById("viz-t7");
-  const stateEl = document.getElementById("viz-t7-state");
+  const root = document.getElementById("viz-t1");
+  const stateEl = document.getElementById("viz-t1-state");
   // 0 idle · 1 warmup · 2 gap opens · 3 recompute · 4 cross-tail prefill
   // · 5 decode · 6 verdict
   let phase = 0;
@@ -1255,11 +1080,11 @@ const T7 = (function () {
     stateEl.textContent = txt;
   }
 
-  document.querySelector('[data-action="t7-step"]').addEventListener("click", () => {
+  document.querySelector('[data-action="t1-step"]').addEventListener("click", () => {
     phase = phase >= 6 ? 0 : phase + 1;
     render();
   });
-  document.querySelector('[data-action="t7-reset"]').addEventListener("click", () => {
+  document.querySelector('[data-action="t1-reset"]').addEventListener("click", () => {
     phase = 0;
     render();
   });
