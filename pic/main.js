@@ -1118,6 +1118,156 @@ const T6 = (function () {
 })();
 
 // =============================================================
+// TEST 7 · legolink recompute ordering
+// One LL-32 request: the gap recompute of the PIC span runs before
+// the cross-tail prefill and the decode, both of which consume it.
+// =============================================================
+const T7 = (function () {
+  const root = document.getElementById("viz-t7");
+  const stateEl = document.getElementById("viz-t7-state");
+  // 0 idle · 1 warmup · 2 gap opens · 3 recompute · 4 cross-tail prefill
+  // · 5 decode · 6 verdict
+  let phase = 0;
+
+  const ROLES = [
+    "prefix", "prefix", "span", "span", "cross-tail", "cross-tail", "cold",
+  ];
+
+  function render() {
+    const W = 980, H = 380;
+    const svg = svgRoot(root, W, H);
+
+    const blkW = 100, blkH = 40, gap = 8, x0 = 20;
+    const xs = i => x0 + i * (blkW + gap);
+    const yRow = 104;
+    const decodeX = xs(7) + 28;
+
+    drawText(svg, x0, 34, "one LL-32 request · 7-block prompt + decode", "lbl");
+
+    // role headers
+    for (let i = 0; i < 7; i++) {
+      const t = el("text", {
+        x: xs(i) + blkW / 2, y: yRow - 13,
+        "text-anchor": "middle", class: "lbl lbl-tiny lbl-soft",
+      }, svg);
+      t.textContent = ROLES[i];
+    }
+
+    // prompt blocks
+    for (let i = 0; i < 7; i++) {
+      const isPrefix = i < 2, isSpan = i === 2 || i === 3;
+      const isCross = i === 4 || i === 5;
+      let kind = "blk", label = `blk ${i}`;
+      if (isPrefix && phase >= 1) { kind = "kv"; label = "cached"; }
+      if (isSpan) {
+        if (phase >= 3) { kind = "recomp"; label = "K/V′"; }
+        else if (phase >= 1) { kind = "pic"; label = "K/V (stale)"; }
+      }
+      if (isCross && phase >= 4) { kind = "kv"; label = "K/V"; }
+      drawBlock(svg, xs(i), yRow, blkW, blkH, kind, label);
+    }
+
+    // decode block
+    drawBlock(
+      svg, decodeX, yRow, blkW, blkH,
+      phase >= 5 ? "kv" : "tok", phase >= 5 ? "decode" : "(decode)",
+    );
+
+    // gap interval over the span
+    if (phase >= 2) {
+      el("rect", {
+        x: xs(2) - 5, y: yRow - 7,
+        width: 2 * blkW + gap + 10, height: blkH + 14,
+        class: "gap-rect", rx: 5,
+      }, svg);
+      const gt = el("text", {
+        x: xs(2) + blkW + gap / 2, y: yRow + blkH + 22,
+        "text-anchor": "middle", class: "lbl lbl-tiny", fill: "var(--recomp)",
+      }, svg);
+      gt.textContent = "gap (32, 64)";
+    }
+
+    // ordering ladder: 3 steps, each lights up at its phase
+    const ladderY = 250;
+    const steps = [
+      { x: xs(2) + blkW, label: "① recompute span", lit: phase >= 3 },
+      { x: xs(4) + blkW, label: "② prefill cross-tail", lit: phase >= 4 },
+      { x: decodeX + blkW / 2, label: "③ decode", lit: phase >= 5 },
+    ];
+    for (let s = 0; s < steps.length; s++) {
+      const st = steps[s];
+      el("circle", {
+        cx: st.x, cy: ladderY, r: 7,
+        fill: st.lit ? "var(--recomp)" : "#fff",
+        stroke: st.lit ? "var(--recomp)" : "var(--blk-stroke)",
+        "stroke-width": 2,
+      }, svg);
+      const t = el("text", {
+        x: st.x, y: ladderY + 26, "text-anchor": "middle",
+        class: st.lit ? "lbl lbl-tiny" : "lbl lbl-tiny lbl-soft",
+      }, svg);
+      t.textContent = st.label;
+      if (s < steps.length - 1) {
+        const next = steps[s + 1];
+        el("path", {
+          d: `M ${st.x + 9},${ladderY} L ${next.x - 11},${ladderY}`,
+          stroke: next.lit ? "var(--recomp)" : "var(--blk-stroke)",
+          "stroke-width": 2, "marker-end": "url(#arrow)",
+          "stroke-dasharray": next.lit ? "0" : "3 3",
+        }, svg);
+        const ht = el("text", {
+          x: (st.x + next.x) / 2, y: ladderY - 12,
+          "text-anchor": "middle", class: "lbl lbl-tiny lbl-soft",
+        }, svg);
+        ht.textContent = "happens-after";
+      }
+    }
+
+    if (phase >= 6) {
+      drawText(svg, x0, H - 24,
+        "cross-tail K/V == reference  ✓     " +
+        "decoded top-1 / top-K == reference  ✓",
+        "lbl");
+    }
+
+    const phaseLines = [
+      "phase 0 · LL-32 engine, 7-block prompt idle",
+      "phase 1 · warmup: prefix cached · span warmed standalone → cached span K/V is context-free (stale)",
+      "phase 2 · LL request hits prefix+span; the gap policy opens gap (32, 64) over the span",
+      "phase 3 · gap recompute: the span K/V is recomputed against the real prefix → K/V′",
+      "phase 4 · the cross-rooted tail blocks prefill, reading the recomputed span (K/V′)",
+      "phase 5 · decode runs on top of the recomputed K/V",
+      "phase 6 · verdict",
+    ];
+    let txt = phaseLines[phase];
+    if (phase >= 6) {
+      txt += "\n\n" +
+        "real run on llama3.1-8B (LL-32, in-process engine):\n" +
+        "  marked request cached            64 tokens (prefix + span) ✓\n" +
+        "  premise: stale span K/V != ref   ✓ (recompute has real work)\n" +
+        "  gap recompute restored span K/V  ✓\n" +
+        "  cross-tail K/V == reference      ✓ (post-cross prefill ran after recompute)\n" +
+        "  decoded top-1 / top-K == ref     ✓ (decode ran after recompute)\n" +
+        "\n" +
+        "  → the gap recompute is consumed by both downstream stages:\n" +
+        "    recompute → cross-tail prefill → decode";
+    }
+    stateEl.textContent = txt;
+  }
+
+  document.querySelector('[data-action="t7-step"]').addEventListener("click", () => {
+    phase = phase >= 6 ? 0 : phase + 1;
+    render();
+  });
+  document.querySelector('[data-action="t7-reset"]').addEventListener("click", () => {
+    phase = 0;
+    render();
+  });
+  render();
+  return { render };
+})();
+
+// =============================================================
 // Re-render on resize so SVGs scale crisply with viewBox
 // =============================================================
 let resizeTimer;
@@ -1130,5 +1280,6 @@ window.addEventListener("resize", () => {
     T4.render();
     T5.render();
     T6.render();
+    T7.render();
   }, 120);
 });
