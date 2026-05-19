@@ -190,7 +190,7 @@
     <span class="ribbon">test 4 · e2e · with warmup</span>
     <h2>PIC spans line up <em>block hashes</em> for cross-request reuse</h2>
     <p class="claim">
-      <code>test_pic_chunk_warmup_then_three_requests</code> (e2e):
+      <code>test_pic_tail_not_reused_across_prefixes_e2e</code> (e2e):
       pre-warm the PIC chunk, then run req_A / req_B / req_C and check
       that the warmup slot(s) survive every request, B fully reuses A,
       and req_C only adds the prefix_Y blocks - chunk bytes are reused

@@ -809,7 +809,7 @@ const T4 = (function () {
       `  req_a.block_hashes[0:2] != req_c.block_hashes[0:2]   ${ok(scopedDiv)}    (prefixes differ)\n` +
       "\n" +
       "e2e test (regression-pin · CURRENTLY FAILS) — H100, Qwen3-0.6B:\n" +
-      "  test_pic_chunk_warmup_then_three_requests\n" +
+      "  test_pic_tail_not_reused_across_prefixes_e2e\n" +
       (picOn
         ? "  step 0: warmup the chunk alone (llm.generate({prompt_token_ids: chunk}, max_tokens=1))\n" +
           "    → cache gains 2 chunk K/V slots + decode-step block(s)\n" +
