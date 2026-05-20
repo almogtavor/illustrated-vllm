@@ -668,20 +668,21 @@ const T4 = (function () {
 
 // =============================================================
 // TEST 5 · legolink_partial_recompute_within_gap_interval
-// 6 blocks (2 prefix + 1 PIC span + 3 chain). Gap = (32, 64) covers
-// blocks 2 + 3. Blocks 4 + 5 stay cached - not recomputed.
+// 6 blocks (2 prefix + 4-block PIC span). gap_length = 2 blocks.
+// Span is pre-warmed standalone (stale K/V). On the run, gap (32, 64)
+// recomputes blocks 2 + 3; blocks 4 + 5 stay byte-identical to stale.
 // =============================================================
 const T5 = (function () {
   const root = document.getElementById("viz-t5");
   const stateEl = document.getElementById("viz-t5-state");
   let step = 0;
   const STEPS = [
-    "step 0 · cold cache, prompt arrives (6 blocks, span at position 32)",
-    "step 1 · run #1 cold prefill → K/V written into 6 fresh slots",
-    "step 2 · snap_after_1 captured",
-    "step 3 · run #2 same prompt → prefix-cache HIT, gap_length=32 fires gap (32, 64)",
-    "step 4 · virtual gap req inherits parent's block_ids for the 2 in-gap slots",
-    "step 5 · blocks 2-3 recomputed in place; blocks 0, 1, 4, 5 unchanged",
+    "step 0 · pre-warm: span standalone (stale, positions 0-63) + prefix",
+    "step 1 · stale span K/V captured for all 4 span blocks",
+    "step 2 · marked prompt runs · prefix-cache hits → gap policy fires",
+    "step 3 · gap (32, 64) covers only blocks 2 + 3 (first 2 span blocks)",
+    "step 4 · blocks 2-3 recomputed against real prefix; blocks 4-5 untouched",
+    "step 5 · assert: in-gap differs from stale  AND  outside-gap byte-identical",
   ];
 
   const NUM_BLOCKS = 6;
@@ -701,8 +702,8 @@ const T5 = (function () {
     drawText(svg, 40, yKV - 22, "KV cache (physical slots)", "lbl");
 
     // prompt blocks - label by role
-    const ROLE_KINDS = ["blk", "blk", "pic", "blk", "blk", "blk"];
-    const ROLE_LABELS = ["prefix", "prefix", "PIC span", "chain", "chain", "chain"];
+    const ROLE_KINDS = ["blk", "blk", "pic", "pic", "pic", "pic"];
+    const ROLE_LABELS = ["prefix", "prefix", "span 0", "span 1", "span 2", "span 3"];
     for (let i = 0; i < NUM_BLOCKS; i++) {
       drawBlock(svg, xs(i), yPrompt, blkW, blkH, ROLE_KINDS[i], ROLE_LABELS[i]);
     }
@@ -712,8 +713,8 @@ const T5 = (function () {
       let kind = "tok";
       let label = "(empty)";
       const inGap = i >= GAP_FROM && i < GAP_TO;
-      if (step >= 1) { kind = "kv"; label = "K/V #1"; }
-      if (step >= 5 && inGap) { kind = "recomp"; label = "K/V #2"; }
+      if (step >= 1) { kind = "kv"; label = "stale K/V"; }
+      if (step >= 4 && inGap) { kind = "recomp"; label = "recomputed"; }
       drawBlock(svg, xs(i), yKV, blkW, blkH, kind, label);
       drawText(svg, xs(i) + 4, yKV + blkH + 16,
         `block_id=${100 + i}`, "lbl lbl-tiny lbl-soft");
@@ -721,7 +722,7 @@ const T5 = (function () {
 
     // arrows from prompt to KV
     if (step === 1) {
-      // cold prefill: all 6 blocks
+      // pre-warm: all 6 blocks populated (stale span + prefix)
       for (let i = 0; i < NUM_BLOCKS; i++) {
         el("path", {
           d: `M ${xs(i) + blkW / 2},${yPrompt + blkH} L ${xs(i) + blkW / 2},${yKV - 4}`,
@@ -730,7 +731,7 @@ const T5 = (function () {
           "stroke-width": 2,
         }, svg);
       }
-    } else if (step === 5) {
+    } else if (step === 4) {
       // gap-recompute: only in-gap blocks
       for (let i = GAP_FROM; i < GAP_TO; i++) {
         el("path", {
@@ -742,8 +743,8 @@ const T5 = (function () {
       }
     }
 
-    // gap interval shadow at step 3-5 (covers only blocks 2-3)
-    if (step >= 3) {
+    // gap interval shadow at step 2-5 (covers only blocks 2-3)
+    if (step >= 2) {
       el("rect", {
         x: xs(GAP_FROM) - 4, y: yPrompt - 6,
         width: (GAP_TO - GAP_FROM) * (blkW + gap) - gap + 8,
@@ -754,33 +755,30 @@ const T5 = (function () {
         "gap = (32, 64)  ·  only blocks 2 + 3", "lbl");
     }
 
-    // snapshot pills
-    if (step >= 2) {
-      drawText(svg, 40, H - 60, "snap_after_1:", "lbl");
+    // snapshot pills: stale (after warmup) vs after-run
+    if (step >= 1) {
+      drawText(svg, 40, H - 60, "stale K/V (from warmup):", "lbl");
       for (let i = 0; i < NUM_BLOCKS; i++) {
-        drawHashPill(svg, xs(i) + blkW / 2, H - 50, fakeHash("kv1-" + i), "match-a");
+        drawHashPill(svg, xs(i) + blkW / 2, H - 50, fakeHash("stale-" + i), "match-a");
       }
     }
     if (step >= 5) {
-      drawText(svg, 40, H - 24, "snap_after_2:", "lbl");
+      drawText(svg, 40, H - 24, "after run:", "lbl");
       for (let i = 0; i < NUM_BLOCKS; i++) {
         const inGap = i >= GAP_FROM && i < GAP_TO;
-        // recomputed in deterministic mode -> same bytes -> same hash pill colour
-        drawHashPill(svg, xs(i) + blkW / 2, H - 14, fakeHash("kv1-" + i),
+        drawHashPill(svg, xs(i) + blkW / 2, H - 14,
+          fakeHash(inGap ? "recomp-" + i : "stale-" + i),
           inGap ? "match-b" : "match-a");
       }
     }
 
     stateEl.textContent = STEPS[step] +
       (step >= 5
-        ? "\n\nassert SpanAwareGapPolicy(gap_length=32).get_gaps(req) == [(32, 64)]   ✓\n" +
-          "assert replay.num_cached_tokens == 80   ✓ (5 cached blocks; final block stays cold)\n" +
-          "assert |new K/V byte-hashes between runs| <= 4   ✓ (gap bounds at 2 blocks + decode slack)\n\n" +
+        ? "\n\nassert not allclose(stale[0..1], after[0..1])   ✓ in-gap recomputed\n" +
+          "assert torch.equal(stale[2..3], after[2..3])     ✓ outside-gap untouched\n\n" +
           "real run on H100, Qwen3-0.6B, LL-32 mode:\n" +
-          "  structural · gaps = [(32, 64)]              ✓ PASS\n" +
-          "  e2e        · cached=80, |new| bounded      ✓ PASS\n" +
-          "  (deterministic model + temp=0 → recompute reproduces identical bytes;\n" +
-           "   the meaningful claim is the upper bound, not the actual diff.)"
+          "  in-gap blocks 2,3 · K/V differs from stale  ✓ PASS  (recompute fired)\n" +
+          "  outside-gap 4,5   · K/V byte-identical      ✓ PASS  (gap bound respected)"
         : "");
   }
 

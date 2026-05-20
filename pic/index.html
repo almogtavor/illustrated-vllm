@@ -253,24 +253,25 @@
     <h2>Gap interval bounds the partial recompute</h2>
     <p class="claim"><code>test_legolink_partial_recompute_within_gap_interval</code><br/>
       Mode <code>LL-32</code> sets <code>gap_length = 2 · BLOCK_SIZE</code>.
-      With <code>span_starts = [32]</code> on a 96-token prompt, the policy
-      opens the gap <code>(32, 64)</code>: <em>only</em> the chunk + the
-      first downstream block can be recomputed. Blocks 4 and 5 (further
-      along the span chain) must keep their cached K/V.
+      With <code>span_starts = [32]</code> and a 4-block span, the policy
+      opens the gap <code>(32, 64)</code> covering only the first 2 span
+      blocks. Pre-warm the span standalone (stale K/V); after the run,
+      blocks 2-3 must be <em>recomputed</em> (K/V differs from stale) and
+      blocks 4-5 must be <em>untouched</em> (byte-identical to stale).
     </p>
   </div>
 
   <div class="explainer">
     <p>
-      Two parts. <strong>Structural</strong> - call
-      <code>SpanAwareGapPolicy(gap_length=32).get_gaps(...)</code> on a
-      Request with <code>span_starts=[32]</code> and pin the returned
-      interval to <code>[(32, 64)]</code>. <strong>End-to-end</strong> -
-      run the same tokenized prompt twice through an LL-32 LLM, snapshot
-      the KV cache between runs, assert the replay reports 5 cached
-      blocks via <code>num_cached_tokens</code>, and bound the byte-diff:
-      the gap can recompute at most 2 prompt blocks, so the number of K/V
-      byte-hashes that change is bounded by 2 + a small decode-step budget.
+      The span (4 blocks) is pre-warmed as a standalone request, so its
+      cached K/V is stale (NONE-rooted at positions 0-63 instead of the
+      marked prompt's positions 32-95). Run the marked prompt once: the
+      prefix-cache hit fires the gap policy on the span at block 2; the
+      gap recomputes blocks 2-3 against the real prefix and leaves blocks
+      4-5 alone. The strong assertion is the boundary: <strong>in-gap K/V
+      must differ from stale</strong> (proves the recompute fired) AND
+      <strong>outside-gap K/V must be byte-identical</strong> (proves
+      <code>gap_length</code> is a hard upper bound at the block level).
     </p>
   </div>
 
