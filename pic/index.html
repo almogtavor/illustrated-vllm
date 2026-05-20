@@ -165,7 +165,7 @@
     <p class="claim"><code>test_repeated_pic_span_reuse_and_gap_recompute_e2e</code><br/>
       Warm the same 2-block PIC span, then place it twice in one prompt.
       The first run proves both copies can be cache-reached in one request;
-      the LL-16 replay recomputes the first block of each copy, so their
+      the LL-32 replay recomputes both blocks of each copy, so their
       K/V bytes should diverge because their prefixes differ.
     </p>
   </div>
@@ -175,14 +175,14 @@
       This pins the in-prompt case: one prompt can fan into the same warmed
       PIC span twice, while the cross blocks after each span keep ordinary
       downstream text prefix-dependent. With Legolink gaps, the two copied
-      spans should no longer share identical first-block K/V after recompute.
+      spans should no longer share identical chunk K/V after recompute.
     </p>
   </div>
 
   <div class="viz-wrap">
     <div id="viz-t3"></div>
     <div class="controls">
-      <button data-action="t3-shuffle">toggle LL-16 replay</button>
+      <button data-action="t3-shuffle">toggle LL-32 replay</button>
     </div>
   </div>
 </section>

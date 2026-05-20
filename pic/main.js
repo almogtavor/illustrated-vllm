@@ -342,8 +342,8 @@ const T3 = (function () {
         "The cold suffix keeps the request from becoming a full-prompt cache hit.",
         "lbl lbl-soft");
     } else {
-      drawText(svg, x0, 226, "LL-16 replay: gap_length = 1 block", "lbl");
-      for (const i of [1, 5]) {
+      drawText(svg, x0, 226, "LL-32 replay: gap_length = 2 blocks (the chunk exactly)", "lbl");
+      for (const i of [1, 2, 5, 6]) {
         el("rect", {
           x: xs[i] - 3,
           y: 238,
@@ -357,7 +357,7 @@ const T3 = (function () {
       drawHashPill(svg, xs[1] + blkW / 2, 306, fakeHash("kv-span-1-prefix-A"), "match-a");
       drawHashPill(svg, xs[5] + blkW / 2, 306, fakeHash("kv-span-2-prefix-B"), "match-b");
       drawText(svg, 356, 310,
-        "same tokens, different left context → first-block K/V bytes must differ",
+        "same tokens, different left context → recomputed chunk K/V bytes must differ",
         "lbl lbl-soft");
     };
   }
