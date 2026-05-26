@@ -298,6 +298,8 @@ const T3 = (function () {
       drawText(svg, xs[i] + 8, 100, `b${i}`, "lbl lbl-tiny");
     }
 
+    // span_starts (orange) and cross_span_starts (blue) - both marked the same
+    // way so the cross boundary is always as visible as the span boundary.
     for (const i of [1, 5]) {
       el("path", {
         d: `M ${xs[i]},43 L ${xs[i]},91`,
@@ -305,10 +307,16 @@ const T3 = (function () {
         "stroke-width": 2,
         "stroke-dasharray": "3 2",
       }, svg);
-      drawText(svg, xs[i] - 4, 39, "span", "lbl lbl-tiny");
+      drawText(svg, xs[i] - 4, 39, "span_start", "lbl lbl-tiny");
     }
     for (const i of [3, 7]) {
-      drawText(svg, xs[i] + 2, 121, "cross_span_start", "lbl lbl-tiny");
+      el("path", {
+        d: `M ${xs[i]},43 L ${xs[i]},91`,
+        stroke: "var(--hash-a)",
+        "stroke-width": 2,
+        "stroke-dasharray": "3 2",
+      }, svg);
+      drawText(svg, xs[i] - 4, 39, "cross_start", "lbl lbl-tiny");
     }
 
     const pic0 = fakeHash("pic-500-515");
@@ -803,137 +811,104 @@ const T5 = (function () {
 const T6 = (function () {
   const root = document.getElementById("viz-t6");
   const stateEl = document.getElementById("viz-t6-state");
-  let phase = 0; // 0 idle · 1 FR prefill · 2 LL run #1 · 3 LL run #2 (recompute) · 4 compare
+  // false = Qwen3-0.6B (bit-exact) · true = Llama-3.1-8B (near-tied tail reorders)
+  let drift = false;
 
-  const NUM_BLOCKS = 4;
+  // illustrative step-0 top-10 next-token distribution (logprobs, descending).
+  // ranks 8-10 are deliberately near-tied (within ~1e-2).
+  const DIST = [
+    ['" the"', -0.36], ['" a"', -1.92], ['" an"', -2.64],
+    ['" this"', -3.21], ['" that"', -4.05], ['" each"', -4.77],
+    ['" one"', -5.30], ['" some"', -6.08], ['" any"', -6.11],
+    ['" no"', -6.14],
+  ];
+  const TIED_FROM = 7; // 0-based: ranks 8, 9, 10 are the near-tied tail
 
-  function render() {
-    const W = 980, H = 380;
-    const svg = svgRoot(root, W, H);
-
-    // separator
-    el("line", {
-      x1: W / 2, y1: 30, x2: W / 2, y2: H - 30,
-      class: "section-divider",
-    }, svg);
-
-    // Headers
-    drawText(svg, 40, 30, "FR pipeline (full recompute)", "lbl");
-    drawText(svg, W / 2 + 40, 30, "LL-FULL pipeline (Legolink)", "lbl");
-
-    const blkW = 90, blkH = 36, gap = 8;
-
-    function drawPipeline(originX, kind, runNum) {
-      // prompt row
-      const yP = 70;
-      for (let i = 0; i < NUM_BLOCKS; i++) {
-        drawBlock(svg, originX + i * (blkW + gap), yP, blkW, blkH, "blk", `blk ${i}`);
-      }
-      // KV row
-      const yK = 170;
-      for (let i = 0; i < NUM_BLOCKS; i++) {
-        let k = "tok", label = "(empty)";
-        if (kind === "fr-prefill" || (kind === "ll-run1" && phase >= 2) || kind === "ll-run2") {
-          k = "kv"; label = "K/V";
-        }
-        if (kind === "ll-run2") { k = "recomp"; label = "K/V′"; }
-        drawBlock(svg, originX + i * (blkW + gap), yK, blkW, blkH, k, label);
-      }
-      // arrows
-      const showArrows =
-        (kind === "fr-prefill" && phase >= 1) ||
-        (kind === "ll-run1" && phase >= 2) ||
-        (kind === "ll-run2" && phase >= 3);
-      if (showArrows) {
-        for (let i = 0; i < NUM_BLOCKS; i++) {
-          el("path", {
-            d: `M ${originX + i * (blkW + gap) + blkW / 2},${yP + blkH}
-                L ${originX + i * (blkW + gap) + blkW / 2},${yK - 4}`,
-            stroke: kind === "ll-run2" ? "var(--recomp)" : "var(--hash-a)",
-            "stroke-width": 2,
-            class: "hash-line",
-          }, svg);
-        }
-      }
-      // gap interval for LL-FULL run #2
-      if (kind === "ll-run2" && phase >= 3) {
-        el("rect", {
-          x: originX - 4, y: yP - 6,
-          width: NUM_BLOCKS * (blkW + gap) - gap + 8,
-          height: blkH + 12,
-          class: "gap-rect", rx: 4,
-        }, svg);
-      }
-      drawText(svg, originX, yK + blkH + 18, runNum, "lbl lbl-soft");
-    }
-
-    // FR side
-    drawPipeline(40, "fr-prefill", "single run");
-    // LL-FULL side: show second run state (collapsed view)
-    if (phase < 3) {
-      drawPipeline(W / 2 + 40, "ll-run1", phase >= 2 ? "run #1 - cache populated" : "run #1 - cold");
-    } else {
-      drawPipeline(W / 2 + 40, "ll-run2", "run #2 - cache hit, gap policy re-prefills");
-    }
-
-    // Output pills
-    const yOut = 290;
-    drawText(svg, 40, yOut, "output (top-K logprobs):", "lbl");
-    drawText(svg, W / 2 + 40, yOut, "output (top-K logprobs):", "lbl");
-    if (phase >= 1) {
-      drawHashPill(svg, 220, yOut + 16, fakeHash("fr-out"), "match-b");
-    }
-    if (phase >= 3) {
-      drawHashPill(svg, W / 2 + 220, yOut + 16, fakeHash("fr-out"), "match-b");
-    } else if (phase >= 2) {
-      drawHashPill(svg, W / 2 + 220, yOut + 16, fakeHash("ll-run1-out"), "match-a");
-    }
-
-    // Verdict
-    if (phase >= 4) {
-      drawText(svg, 40, H - 16,
-        "assert replay_cached == 48   ✓     assert replay_text/top-1/top-K set == FR   ✓",
-        "lbl");
-    }
-
-    const phaseLines = [
-      "phase 0 · five LLM configurations, idle",
-      "phase 1 · mode FR captures reference next-token top-K",
-      "phase 2 · modes SPANS+no_sp, SPANS+sp[0] run (no PIC fan-in, no gap fires)",
-      "phase 3 · modes LL-FULL+no_sp, LL-FULL+sp[0] run cold then replay; on the sp[0] mode the gap policy fires (0, num_computed) and re-prefills the entire prompt",
-      "phase 4 · all five modes' top-K logprobs compared to FR",
-    ];
-    let txt = phaseLines[phase];
-    if (phase >= 4) {
-      txt += "\n\n" +
-        "real run on H100, Qwen3-0.6B, tokenized 4-block prompt (no padding):\n" +
-        "  mode             replay cached?  text==FR?  top1==FR?  top10 set==FR?\n" +
-        "  ----             --------------  ---------  ---------  -------------\n" +
-        "  FR               n/a             True       True       True\n" +
-        "  SPANS+no_sp      n/a             True       True       True\n" +
-        "  SPANS+sp[0]      n/a             True       True       True\n" +
-        "  LL-FULL+no_sp    48              True       True       True\n" +
-        "  LL-FULL+sp[0]    48              True       True       True\n" +
-        "\n" +
-        "  → both LL-FULL replays hit prefix cache for all non-final prompt blocks\n" +
-        "  → all five configurations preserve text, top-1, and the top-K candidate set\n" +
-        "  → in particular, gap-recompute on the LL-FULL+sp[0] path is numerically\n" +
-        "    bit-identical to a cold prefill, when the span covers the whole prompt";
-    }
-    stateEl.textContent = txt;
+  function ctext(svg, x, y, s, klass) {
+    const t = el("text", { x, y, "text-anchor": "middle", class: klass }, svg);
+    t.textContent = s;
+    return t;
   }
 
-  document.querySelector('[data-action="t6-run"]').addEventListener("click", () => {
-    if (phase >= 4) phase = 0;
-    const tick = () => {
-      phase = Math.min(phase + 1, 4);
-      render();
-      if (phase < 4) setTimeout(tick, 800);
-    };
-    tick();
+  function render() {
+    const W = 980, H = 380, svg = svgRoot(root, W, H);
+    const x0 = 70, baseY = 264, topY = 64, chartW = W - x0 - 40;
+    const bw = chartW / DIST.length;
+    const maxP = Math.exp(DIST[0][1]);
+
+    drawText(svg, x0 - 10, 34,
+      "step-0 top-10 next-token distribution  ·  bar height ∝ probability  ·  FR vs replay",
+      "lbl");
+
+    // baseline axis
+    el("line", {
+      x1: x0 - 10, y1: baseY, x2: x0 + chartW, y2: baseY,
+      stroke: "var(--rule)", "stroke-width": 1,
+    }, svg);
+
+    for (let i = 0; i < DIST.length; i++) {
+      const [tok, lp] = DIST[i];
+      const h = Math.max(4, (Math.exp(lp) / maxP) * (baseY - topY));
+      const cx = x0 + i * bw + bw / 2;
+      const bx = x0 + i * bw + 7;
+      const innerW = bw - 14;
+      const drifted = drift && i >= TIED_FROM;
+      drawBlock(svg, bx, baseY - h, innerW, h, drifted ? "recomp" : "kv");
+      ctext(svg, cx, baseY - h - 6, lp.toFixed(2), "lbl lbl-tiny lbl-soft");
+      ctext(svg, cx, baseY + 15, `#${i + 1}`, "lbl lbl-tiny");
+      ctext(svg, cx, baseY + 29, tok, "lbl lbl-tiny lbl-soft");
+      ctext(svg, cx, baseY + 46, drifted ? "↔ reorder" : "= FR",
+        drifted ? "lbl lbl-tiny" : "lbl lbl-tiny lbl-soft");
+    }
+
+    // bracket over the near-tied tail
+    const tx0 = x0 + TIED_FROM * bw + 4, tx1 = x0 + DIST.length * bw - 4;
+    el("path", {
+      d: `M ${tx0},${baseY + 54} L ${tx0},${baseY + 60} L ${tx1},${baseY + 60} L ${tx1},${baseY + 54}`,
+      fill: "none", stroke: drift ? "var(--recomp)" : "var(--kv-stroke)", "stroke-width": 1.5,
+    }, svg);
+    ctext(svg, (tx0 + tx1) / 2, baseY + 76,
+      drift
+        ? "near-tied (Δlogprob ~1e-2) → bf16 non-associativity reorders them"
+        : "near-tied, but reproduced bit-exactly here",
+      "lbl lbl-tiny lbl-soft");
+
+    drawText(svg, x0 - 10, H - 14,
+      drift
+        ? "Llama-3.1-8B · top-7 exact, ranks 8-10 reorder: candidate SET matches, exact top-K does not"
+        : "Qwen3-0.6B · all 8 configs reproduce the full top-10 bit-for-bit → exact compare PASSES",
+      "lbl");
+
+    stateEl.textContent =
+      "test_all_configs_match_full_recompute\n" +
+      "matrix {FR, SPANS, LL-16, LL-FULL} x {no_sp, sp[0]} = 8 configs\n" +
+      "each config: cold run + replay · LL replay must report num_cached_tokens == 48 (3/4 blocks)\n" +
+      "comparison vs FR is EXACT: text + full top-10 (token order AND logprob floats)\n\n" +
+      (drift
+        ? "Llama-3.1-8B:\n" +
+          "  top-1 .. top-7   identical to FR  ✓\n" +
+          "  ranks 8-10       near-tied (Δlogprob ~1e-2) → bf16 reorders them on the reuse path\n" +
+          "  → candidate SET matches, but the exact top-K compare is too strict on 8B\n" +
+          "    (the meaningful invariant is the set + top-1, not the tail order)"
+        : "Qwen3-0.6B (H100):\n" +
+          "  all 8 configs reproduce the full top-10 bit-for-bit (order + logprob floats)  ✓\n" +
+          "  → every code path (cold prefill, SPANS, LL-16/LL-FULL gap-recompute) reduces\n" +
+          "    to identical K/V → identical logits → identical distribution");
+
+    const btn = document.getElementById("t6-toggle-btn");
+    if (btn) {
+      btn.textContent = drift
+        ? "show Qwen3-0.6B (bit-exact)"
+        : "show Llama-3.1-8B (tail drifts)";
+    }
+  }
+
+  document.querySelector('[data-action="t6-toggle"]').addEventListener("click", () => {
+    drift = !drift;
+    render();
   });
   document.querySelector('[data-action="t6-reset"]').addEventListener("click", () => {
-    phase = 0;
+    drift = false;
     render();
   });
   render();
@@ -974,6 +949,16 @@ const T7 = (function () {
         "text-anchor": "middle", class: "lbl lbl-tiny lbl-soft",
       }, svg);
       t.textContent = ROLES[i];
+    }
+
+    // span_starts (orange, block 2) and cross_span_starts (blue, block 4).
+    for (const [bi, color, lab] of [[2, "var(--recomp)", "span_starts"],
+                                    [4, "var(--hash-a)", "cross_starts"]]) {
+      el("path", {
+        d: `M ${xs(bi) - gap / 2},${yRow - 8} L ${xs(bi) - gap / 2},${yRow + blkH + 8}`,
+        stroke: color, "stroke-width": 1.5, "stroke-dasharray": "4 3",
+      }, svg);
+      drawText(svg, xs(bi) - gap / 2 + 3, yRow + blkH + 20, lab, "lbl lbl-tiny");
     }
 
     // prompt blocks
@@ -1137,12 +1122,17 @@ const T8 = (function () {
 
     drawText(svg, x0, 40, c.title, "lbl");
 
-    // span marker over the chunk start (block 2)
+    // span_starts (orange, block 2) and cross_span_starts (blue, block 4/tail).
     el("path", {
       d: `M ${xs(2) - gap / 2},${yRow - 14} L ${xs(2) - gap / 2},${yRow + blkH + 14}`,
       stroke: "var(--recomp)", "stroke-width": 1.5, "stroke-dasharray": "4 3",
     }, svg);
     drawText(svg, xs(2) - gap / 2 + 4, yRow - 18, "span_starts", "lbl lbl-tiny");
+    el("path", {
+      d: `M ${xs(4) - gap / 2},${yRow - 14} L ${xs(4) - gap / 2},${yRow + blkH + 14}`,
+      stroke: "var(--hash-a)", "stroke-width": 1.5, "stroke-dasharray": "4 3",
+    }, svg);
+    drawText(svg, xs(4) - gap / 2 + 4, yRow - 18, "cross_starts", "lbl lbl-tiny");
 
     let haltAt = -1;
     for (let i = 0; i < c.states.length; i++) {

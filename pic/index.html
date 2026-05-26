@@ -35,7 +35,7 @@
     <li><a href="#t3">3 · same_chunk_across_requests</a></li>
     <li><a href="#t4">4 · pic_spans_preserve_prefix_caching</a></li>
     <li><a href="#t5">5 · partial_recompute_within_gap</a></li>
-    <li><a href="#t6">6 · ll_full_equals_fr</a></li>
+    <li><a href="#t6">6 · all_configs_match_fr</a></li>
     <li><a href="#t7">7 · unwarmed_chunk_halts_reuse</a></li>
     <li><a href="#t8">8 · large_gap_no_livelock</a></li>
   </ol>
@@ -327,45 +327,46 @@
      ========================================================= -->
 <section id="t6" class="step">
   <div class="step-head">
-    <span class="ribbon">test 6 · runtime · 5-mode equivalence</span>
-    <h2>five "no-PIC-fan-in" configurations all produce the same next-token distribution</h2>
-    <p class="claim"><code>test_legolink_gap_huge_equals_full_recompute</code><br/>
-      Same prompt, no padding, 4 blocks (64 tokens). Five configurations
-      compared: <strong>FR</strong>, <strong>SPANS+no span_starts</strong>,
-      <strong>SPANS+span_starts=[0]</strong>, <strong>LL-FULL+no span_starts</strong>,
-      <strong>LL-FULL+span_starts=[0]</strong>. All five must produce
-      identical text, identical top-1, and the same top-K candidate set -
-      because none of them actually does cross-prefix PIC reuse; they only
-      exercise different code paths that should all reduce to the same K/V.
+    <span class="ribbon">test 6 · determinism · floating point</span>
+    <h2>every mode must reproduce the same next-token <em>distribution</em>, bit-for-bit</h2>
+    <p class="claim"><code>test_all_configs_match_full_recompute</code><br/>
+      A 4-block prompt run through the matrix <strong>{FR, SPANS, LL-16,
+      LL-FULL} x {no span_starts, span_starts=[0]}</strong> = 8 configs, each
+      cold then replayed. None of these should change the math, so the test
+      compares the step-0 <strong>top-10 next-token distribution</strong>
+      against the FR reference <em>exactly</em> - same tokens, same order, same
+      logprob floats. The LL replay also must report
+      <code>num_cached_tokens == 48</code> (3 of 4 blocks), proving the gap
+      policy fired after a real prefix-cache hit.
     </p>
   </div>
 
   <p class="warmup-note"><span class="tag">warmup</span>
-    no explicit <code>_warmup_prompt</code> here - the warmup is implicit: each
-    LL-FULL mode runs the prompt once cold (that first pass fills the cache),
-    then replays it. The replay is what reports <code>num_cached_tokens == 48</code>
-    and exercises the gap-policy-after-a-real-hit path.
+    no explicit <code>_warmup_prompt</code> - the warmup is implicit: each LL
+    mode runs the prompt once cold to fill the cache, then replays it. The
+    replay is the prefix-cache hit that makes the gap policy fire.
   </p>
 
   <div class="explainer">
     <p>
-      The five modes intentionally cover every "should be a no-op" lever in
-      the spans machinery: env-flag-on-with-no-span_starts, the entire
-      prompt declared as one span (PIC reset at block 0 = no-op since
-      block 0's parent was already None), gap policy with no span_starts
-      to fire on, and gap policy that fires but covers the entire prompt
-      so the re-prefill sees the same context as a cold prefill.
-      The LL-FULL replay paths also assert <code>num_cached_tokens == 48</code>,
-      proving the gap-policy check is happening after a real prefix-cache
-      hit. Output text and top-1 token remain exact; logprobs and lower
-      top-K ordering may drift, so the test compares the top-K candidate set.
+      This is fundamentally a <strong>floating-point</strong> test. The cold
+      prefill and the gap-recompute replay take different code paths, so the
+      question is whether they produce <em>bit-identical</em> logits. The
+      distribution below is the step-0 top-10. On <strong>Qwen3-0.6B</strong>
+      every config is bit-exact - the bars and their order match the FR
+      reference perfectly, and the test passes. On <strong>Llama-3.1-8B</strong>
+      the top-7 still match exactly, but ranks 8-10 are <em>near-tied</em>
+      (their logprobs differ by ~1e-2), so bf16 non-associativity on the reuse
+      path reorders them: the candidate <em>set</em> is identical, the tail
+      <em>order</em> is not. Toggle the model to see where the exact comparison
+      becomes too strict.
     </p>
   </div>
 
   <div class="viz-wrap">
     <div id="viz-t6"></div>
     <div class="controls">
-      <button data-action="t6-run">▶ run both pipelines</button>
+      <button data-action="t6-toggle" id="t6-toggle-btn">show Llama-3.1-8B (tail drifts)</button>
       <button data-action="t6-reset">reset</button>
     </div>
     <div id="viz-t6-state" class="state"></div>
