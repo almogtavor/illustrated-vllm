@@ -1099,31 +1099,30 @@ const T7 = (function () {
 const T8 = (function () {
   const root = document.getElementById("viz-t7");
   const stateEl = document.getElementById("viz-t7-state");
-  // 0 prefix warmed · 1 cold · 2 reuse after the case-1 forward pass warmed it
+  // One engine, three sequential requests A -> B -> C sharing one cache.
   let caseIdx = 0;
 
   const CASES = [
     {
-      title: "case 1 · prefix warmed, chunk never warmed",
-      // hit / miss-halt / computed-after-halt
-      states: ["hit", "hit", "halt", "after", "after"],
-      labels: ["prefix 0", "prefix 1", "chunk 0", "chunk 1", "tail"],
-      cached: 32,
-      note: "_warmup_prompt(prefix) only · chunk is NONE_HASH-rooted but no warmed source exists",
-    },
-    {
-      title: "case 2 · cold cache, nothing warmed",
-      states: ["halt", "after", "after", "after", "after"],
-      labels: ["prefix 0", "prefix 1", "chunk 0", "chunk 1", "tail"],
+      title: "A · cold run — full prefill, chunk stored NONE_HASH-rooted",
+      states: ["compute", "compute", "store", "store", "compute"],
+      labels: ["prefix_a 0", "prefix_a 1", "chunk 0", "chunk 1", "tail"],
       cached: 0,
-      note: "even block 0 misses → the run halts immediately",
+      note: "nothing warmed → every block is computed; the span chunk lands under its NONE_HASH hash",
     },
     {
-      title: "case 3 · different prompt, same chunk — forward pass warmed it",
+      title: "B · new prefix, run as-is (unwarmed) — halts at block 0",
+      states: ["halt", "after", "after", "after", "after"],
+      labels: ["prefix_b 0", "prefix_b 1", "chunk 0", "chunk 1", "tail"],
+      cached: 0,
+      note: "the chunk is cached from A, but block 0 misses so the run halts before reaching it → no reuse",
+    },
+    {
+      title: "C · third prefix, warmed first — reuses prefix + chunk",
       states: ["hit", "hit", "hit", "hit", "halt"],
-      labels: ["other 0", "other 1", "chunk 0", "chunk 1", "tail"],
+      labels: ["prefix_c 0", "prefix_c 1", "chunk 0", "chunk 1", "tail"],
       cached: 64,
-      note: "case-1's prefill stored the chunk under its NONE_HASH hashes → it now hits despite a fresh prefix",
+      note: "_warmup_prompt(prefix_c) → prefix hits and the NONE_HASH chunk hits too; only the fresh tail misses",
     },
   ];
 
@@ -1152,6 +1151,7 @@ const T8 = (function () {
       const isChunk = i === 2 || i === 3;
       let kind, sub;
       if (s === "hit") { kind = "kv"; sub = "HIT · reused"; }
+      else if (s === "store") { kind = "pic"; sub = "computed → ∅"; }
       else if (s === "halt") { kind = isChunk ? "pic" : "tok"; sub = "✗ MISS"; haltAt = i; }
       else { kind = "tok"; sub = "computed"; }
       drawBlock(svg, xs(i), yRow, blkW, blkH, kind, c.labels[i]);
@@ -1173,6 +1173,10 @@ const T8 = (function () {
         drawText(svg, xs(haltAt + 1), yRow + blkH + 36,
           "↑ computed by the forward pass (and stored for later)", "lbl lbl-tiny lbl-soft");
       }
+    } else {
+      // Case A: full prefill, no halt. Point out the chunk is stored NONE-rooted.
+      drawText(svg, xs(2), yRow + blkH + 36,
+        "↑ chunk stored under NONE_HASH (∅) — reusable later, see C", "lbl lbl-tiny lbl-soft");
     }
 
     drawText(svg, x0, H - 26,
@@ -1183,12 +1187,12 @@ const T8 = (function () {
     stateEl.textContent =
       c.title + "\n" +
       "  " + c.note + "\n\n" +
-      "mode SPANS-PC · prompt = prefix(2) + PIC chunk(2) + tail(1) · span_starts=[32]\n" +
+      "mode SPANS-PC · one engine · prompt = prefix(2) + PIC chunk(2) + tail(1) · span_starts=[32]\n" +
       `  → num_cached_tokens == ${c.cached}\n\n` +
-      "real run on H100 (Qwen3-0.6B + Llama-3.1-8B): 2 passed ✓\n" +
-      "  case 1 prefix-warmed  → cached == 32   ✓ (chunk miss halts the run)\n" +
-      "  case 2 cold           → cached == 0    ✓\n" +
-      "  case 3 reuse-after-fwd → cached == 64  ✓ (the missed chunk's own prefill warmed it)";
+      "real run on H100 (Qwen3-0.6B + Llama-3.1-8B):\n" +
+      "  A cold          → cached == 0   ✓ full prefill, chunk stored NONE_HASH-rooted\n" +
+      "  B new prefix    → cached == 0   ✓ block 0 misses, run halts, no reuse\n" +
+      "  C warmed prefix → cached == 64  ✓ prefix + chunk both reused";
 
     const btn = document.getElementById("t7-toggle-btn");
     if (btn) btn.textContent = "next case (" + ((caseIdx + 1) % CASES.length + 1) + "/3)";

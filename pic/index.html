@@ -377,38 +377,36 @@
      ========================================================= -->
 <section id="t7" class="step">
   <div class="step-head">
-    <span class="ribbon">test 7 · e2e · with warmup</span>
-    <h2>an <em>unwarmed</em> PIC chunk is a cache miss that halts the run</h2>
+    <span class="ribbon">test 7 · e2e · one engine, 3 requests</span>
+    <h2>an <em>unwarmed</em> PIC chunk is stored NONE_HASH-rooted, but only reused behind a warmed prefix</h2>
     <p class="claim"><code>test_unwarmed_pic_chunk_halts_prefix_cache_reuse_e2e</code><br/>
-      Mode <code>SPANS-PC</code>. The prompt is <code>prefix (2 blk) + PIC
-      chunk (2 blk) + tail (1 blk)</code> with <code>span_starts=[32]</code>.
-      A PIC chunk block is <code>NONE_HASH</code>-rooted, so it can only hit a
-      prior identical <em>standalone</em>-chunk warmup - which this test
-      deliberately never runs. The miss breaks the contiguous prefix-cache run
-      right at the chunk: nothing after it can be reused.
+      Mode <code>SPANS-PC</code>, one engine, three sequential requests sharing
+      one cache. Each prompt is <code>prefix (2 blk) + PIC chunk (2 blk) + tail
+      (1 blk)</code> with <code>span_starts=[32]</code>; the chunk is identical
+      across all three, only the prefix changes.
     </p>
   </div>
 
   <p class="warmup-note"><span class="tag">warmup</span>
-    case 1 warms <em>only</em> <code>_warmup_prompt(prefix)</code> - the chunk
-    is never warmed. Case 2 warms nothing (cold). The third panel shows the
-    twist: the case-1 measured run's own prefill <em>computes and stores</em>
-    the chunk under its <code>NONE_HASH</code> hashes, so a later differently-
-    surrounded prompt sharing only that chunk now hits it
-    (<code>_warmup_prompt(other_prefix)</code> warms just the new prefix).
+    <strong>A</strong> warms nothing (cold). <strong>B</strong> warms nothing
+    either - it runs a new-prefix prompt as-is. <strong>C</strong> warms only
+    its prefix with <code>_warmup_prompt(prefix_c)</code>. The chunk itself is
+    never warmed standalone in any case; A's own prefill is what stores it.
   </p>
 
   <div class="explainer">
     <p>
       Prefix-cache reuse is a <strong>contiguous run</strong> of hits from
-      block 0. The chunk's hash is always computed - rooting it at
-      <code>NONE_HASH</code> is just keying - but with no warmed source there
-      is nothing in the pool to match, so it is a miss. The run stops there:
-      <code>prefix warmed → cached == 32</code> (only the 2 prefix blocks),
-      <code>cold → cached == 0</code>. Crucially, that missed chunk is then
-      computed by the forward pass and stored, so the forward pass itself
-      <em>is</em> a warmup for any later prompt carrying the same chunk -
-      the third case confirms it with <code>cached == 64</code> (prefix + chunk).
+      block 0. <strong>A</strong> (cold) computes every block, and because the
+      span block is rooted at <code>NONE_HASH</code> it is stored under that
+      prefix-free key (verified directly against the block pool) -
+      <code>cached == 0</code>. <strong>B</strong> sends a different prefix and
+      runs it as-is: block 0 misses, so the run halts immediately and the
+      already-cached chunk is never reached - <code>cached == 0</code>, no
+      reuse, exactly as expected. <strong>C</strong> first warms its prefix, so
+      the contiguous run hits block 0, block 1, then walks into the
+      <code>NONE_HASH</code> chunk and hits it too; only the fresh tail misses -
+      <code>cached == 64</code> (prefix + chunk reused).
     </p>
   </div>
 
