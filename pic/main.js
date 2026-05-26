@@ -379,50 +379,41 @@ const T3 = (function () {
 })();
 
 // =============================================================
-// TEST 4 · pic_spans_preserve_prefix_caching_across_requests
-// Three rows, one per request:
-//   req_A = prefix_X + chunk + suffix
-//   req_B = prefix_X + chunk + suffix   (identical to A)
-//   req_C = prefix_Y + chunk + suffix   (different prefix, same chunk + tail)
-// Each row shows 6 blocks + their hash pills. Pills are color-coded by
-// equivalence class so cache reuse is read-off-able:
-//   green pill - hash matches across all three requests
-//   blue pill  - hash matches in A & B only
-//   pink pill  - C-specific hash (differs from A & B)
-// Toggle PIC on/off to show how the chain reset turns chunk + tail green.
+// TEST 4 · pic_tail_not_reused_across_prefixes
+// Three requests sharing one cache (mode SPANS-PC):
+//   req_A = prefix_X + chunk + suffix + cold_suffix   span_starts=[32] cross=[64]
+//   req_B = identical to A (different request_id)
+//   req_C = prefix_Y + chunk + suffix + cold_suffix   (different prefix)
+// 7 columns shown (the 8th, cold_suffix, just bounds the cached count).
+// The chunk (NONE-rooted span) is reused across A/B/C; the cross_span_starts
+// boundary re-anchors the suffix to the prefix, so req_C's tail MISSES - no
+// cross-prefix tail reuse. Toggle drops the cross boundary to show the bug it
+// prevents (suffix would then collide across A/C and be wrongly reused).
 // =============================================================
 const T4 = (function () {
   const root = document.getElementById("viz-t4");
   const stateEl = document.getElementById("viz-t4-state");
-  let picOn = true;
+  let crossOn = true;  // cross_span_starts=[64] present (what the test runs)
 
-  // 7 blocks: 2 prefix · 2 PIC chunks · 3 suffix
-  const SPAN_AT_BLOCK = 2;
+  const SPAN_AT_BLOCK = 2;   // span_starts=[32]
+  const CROSS_AT_BLOCK = 4;  // cross_span_starts=[64] - first suffix block
   const CHUNK_LEN = 2;
-  const NUM_BLOCKS = 7;
+  const NUM_BLOCKS = 7;      // prefix(2) + chunk(2) + suffix(3); cold_suffix omitted
 
-  // helper: tag string for each (request, block) - modelling the actual hash chain
-  // - prefix blocks (i < SPAN_AT_BLOCK): hash depends on prefix tokens only.
-  //   Same regardless of picOn - toggling PIC does not change pre-span hashes.
-  // - span block + downstream:
-  //     PIC ON  → chain reset at span; hash depends only on chunk + tail content,
-  //               not on prefix → identical across A, B, C
-  //     PIC OFF → chain continues through prefix; hash depends on prefix → A=B but ≠ C
+  // Hash class per block:
+  // - prefix (0,1): prefix-dependent  -> A=B, C differs
+  // - chunk  (2,3): NONE_HASH-rooted   -> identical across A,B,C
+  // - suffix (4,5,6): with the cross boundary the first suffix block re-anchors
+  //   to the full prefix, so the suffix is prefix-dependent -> A=B, C differs.
+  //   Without it the suffix chains through the NONE-rooted chunk -> collides
+  //   across A,B,C (the cross-prefix-reuse bug the test guards against).
   function blockHashTag(req, i) {
     const prefix = req === "C" ? "Y" : "X";
-    if (i < SPAN_AT_BLOCK) {
-      // pre-span: prefix-only chain, never depends on picOn
-      return `prefix_${prefix}|i=${i}`;
-    }
-    if (picOn) {
-      // chain reset at span boundary → only depends on block index (chunk + tail content)
-      return `picreset|i=${i}`;
-    }
-    // no PIC: chain continues from prefix
-    return `chained|prefix_${prefix}|i=${i}`;
+    if (i < SPAN_AT_BLOCK) return `prefix_${prefix}|i=${i}`;
+    if (i < SPAN_AT_BLOCK + CHUNK_LEN) return `chunk|i=${i}`;
+    return crossOn ? `xsuffix|prefix_${prefix}|i=${i}` : `chained|i=${i}`;
   }
 
-  // colour class: "all" | "ab" | "c"
   function pillClass(i) {
     const ha = fakeHash(blockHashTag("A", i));
     const hb = fakeHash(blockHashTag("B", i));
@@ -436,14 +427,12 @@ const T4 = (function () {
     const W = 1040, H = 480;
     const svg = svgRoot(root, W, H);
 
-    // --- layout ----------------------------------------------------------
     const blkW = 100, blkH = 34, gap = 14;
-    const labelCol = 220;        // left column for "Request A:" labels - wide enough for sublabels
+    const labelCol = 220;
     const xs = i => labelCol + i * (blkW + gap);
     const rowSpacing = 130;
     const rowYs = { A: 60, B: 60 + rowSpacing, C: 60 + 2 * rowSpacing };
 
-    // --- column headers (block tokens) ----------------------------------
     const headerY = 30;
     const colTitles = [
       "prefix[0]", "prefix[1]",
@@ -453,221 +442,139 @@ const T4 = (function () {
     for (let i = 0; i < NUM_BLOCKS; i++) {
       const t = el("text", {
         x: xs(i) + blkW / 2, y: headerY,
-        "text-anchor": "middle",
-        class: "lbl lbl-tiny lbl-soft",
+        "text-anchor": "middle", class: "lbl lbl-tiny lbl-soft",
       }, svg);
       t.textContent = colTitles[i];
     }
-    // span boundary marker (between block 1 and block 2)
-    const spanLineX = xs(SPAN_AT_BLOCK) - gap / 2;
-    el("path", {
-      d: `M ${spanLineX},${headerY + 8} L ${spanLineX},${rowYs.C + blkH + 50}`,
-      stroke: "var(--recomp)",
-      "stroke-width": 1.5,
-      "stroke-dasharray": "4 3",
-    }, svg);
-    const spanT = el("text", {
-      x: spanLineX, y: headerY + 16,
-      "text-anchor": "middle",
-      class: "lbl lbl-tiny",
-      fill: "var(--recomp)",
-    }, svg);
-    spanT.textContent = "span_starts = [32]";
 
-    // --- helper: pill styling by class ----------------------------------
+    // boundary markers: span_starts (orange, block 2), cross_span_starts (blue,
+    // block 4) - only drawn when the cross boundary is on.
+    function boundary(bi, color, label) {
+      const lx = xs(bi) - gap / 2;
+      el("path", {
+        d: `M ${lx},${headerY + 8} L ${lx},${rowYs.C + blkH + 50}`,
+        stroke: color, "stroke-width": 1.5, "stroke-dasharray": "4 3",
+      }, svg);
+      const t = el("text", {
+        x: lx, y: headerY + 16, "text-anchor": "middle",
+        class: "lbl lbl-tiny", fill: color,
+      }, svg);
+      t.textContent = label;
+    }
+    boundary(SPAN_AT_BLOCK, "var(--recomp)", "span_starts=[32]");
+    if (crossOn) boundary(CROSS_AT_BLOCK, "var(--hash-a)", "cross_starts=[64]");
+
     function drawPillForClass(cx, cy, hash, klass) {
       const w = 78, h = 22;
-      let stroke = "var(--hash-a)";
-      let fill = "#fff";
+      let stroke = "var(--hash-a)", fill = "#fff";
       if (klass === "all") { stroke = "var(--kv-stroke)"; fill = "var(--kv)"; }
-      else if (klass === "ab") { stroke = "var(--hash-a)"; fill = "#fff"; }
       else if (klass === "c") { stroke = "var(--hash-b)"; fill = "#fff"; }
       el("rect", {
         x: cx - w / 2, y: cy - h / 2, width: w, height: h, rx: 11,
         fill, stroke, "stroke-width": 1.4,
       }, svg);
       const t = el("text", {
-        x: cx, y: cy + 4,
-        "text-anchor": "middle",
-        class: "lbl mono",
+        x: cx, y: cy + 4, "text-anchor": "middle", class: "lbl mono",
       }, svg);
       t.textContent = hash;
     }
 
-    // --- draw each request row ------------------------------------------
     function drawRow(req, label, sublabel) {
       const y = rowYs[req];
-      // row label
-      const lbl1 = el("text", {
-        x: 12, y: y + blkH / 2 - 2,
-        class: "lbl",
-      }, svg);
-      lbl1.textContent = label;
-      const lbl2 = el("text", {
-        x: 12, y: y + blkH / 2 + 14,
-        class: "lbl lbl-tiny lbl-soft",
-      }, svg);
-      lbl2.textContent = sublabel;
+      el("text", { x: 12, y: y + blkH / 2 - 2, class: "lbl" }, svg)
+        .textContent = label;
+      el("text", { x: 12, y: y + blkH / 2 + 14, class: "lbl lbl-tiny lbl-soft" }, svg)
+        .textContent = sublabel;
 
-      // blocks
       for (let i = 0; i < NUM_BLOCKS; i++) {
-        // is this a prefix block (its content depends on req=A/B vs C)?
         const isPic = i >= SPAN_AT_BLOCK && i < SPAN_AT_BLOCK + CHUNK_LEN;
         const isPrefix = i < SPAN_AT_BLOCK;
         const usesPrefY = req === "C" && isPrefix;
-        let kind = isPic ? "pic" : "blk";
+        const kind = isPic ? "pic" : "blk";
+        const tokStart = i * 16, tokEnd = tokStart + 15;
         let txt;
-        // absolute token positions in the prompt - prevents the "S[32..47]
-        // overlaps the chunk?" confusion that relative offsets caused
-        const tokStart = i * 16;
-        const tokEnd = tokStart + 15;
-        if (isPrefix) {
-          txt = usesPrefY ? `Y[${tokStart}..${tokEnd}]` : `X[${tokStart}..${tokEnd}]`;
-        } else if (isPic) {
-          txt = `chunk[${tokStart}..${tokEnd}]`;
-        } else {
-          txt = `tail[${tokStart}..${tokEnd}]`;
-        }
+        if (isPrefix) txt = `${usesPrefY ? "Y" : "X"}[${tokStart}..${tokEnd}]`;
+        else if (isPic) txt = `chunk[${tokStart}..${tokEnd}]`;
+        else txt = `suf[${tokStart}..${tokEnd}]`;
         drawBlock(svg, xs(i), y, blkW, blkH, kind, txt);
-        // pill below block
-        const klass = pillClass(i);
-        // for the pill colouring of req row, we want to render each request's
-        // own pill - but since A == B by construction, and C may differ from
-        // them, every row uses the same colour CLASS per column except that
-        // C uses "c" where klass is "ab". Translate:
-        let rowClass = klass;
-        if (klass === "ab" && req === "C") rowClass = "c";
-        const myHash = fakeHash(blockHashTag(req, i));
-        drawPillForClass(xs(i) + blkW / 2, y + blkH + 24, myHash, rowClass);
+        let rowClass = pillClass(i);
+        if (rowClass === "ab" && req === "C") rowClass = "c";
+        drawPillForClass(xs(i) + blkW / 2, y + blkH + 24,
+          fakeHash(blockHashTag(req, i)), rowClass);
       }
     }
 
-    drawRow("A", "Request A", "prefix_X + chunk + tail");
+    drawRow("A", "Request A", "prefix_X + chunk + suffix");
     drawRow("B", "Request B", "= A (different request_id)");
-    drawRow("C", "Request C", "prefix_Y + chunk + tail");
+    drawRow("C", "Request C", "prefix_Y + chunk + suffix");
 
-    // --- A↔B equality bars (always full match) --------------------------
+    // A == B everywhere (identical prompt)
     for (let i = 0; i < NUM_BLOCKS; i++) {
       el("line", {
         x1: xs(i) + blkW / 2, y1: rowYs.A + blkH + 36,
         x2: xs(i) + blkW / 2, y2: rowYs.B + blkH - 12,
-        stroke: "var(--kv-stroke)",
-        "stroke-width": 2,
+        stroke: "var(--kv-stroke)", "stroke-width": 2,
       }, svg);
-      // small "=" glyph
-      const eqT = el("text", {
-        x: xs(i) + blkW / 2 + 6,
-        y: (rowYs.A + rowYs.B) / 2 + blkH / 2 + 8,
-        class: "lbl lbl-tiny",
-        fill: "var(--kv-stroke)",
-      }, svg);
-      eqT.textContent = "=";
+      el("text", {
+        x: xs(i) + blkW / 2 + 6, y: (rowYs.A + rowYs.B) / 2 + blkH / 2 + 8,
+        class: "lbl lbl-tiny", fill: "var(--kv-stroke)",
+      }, svg).textContent = "=";
     }
 
-    // --- B↔C equality / divergence indicators --------------------------
+    // B vs C: match (green =) where the hash collides, diverge (red ✗) otherwise
     for (let i = 0; i < NUM_BLOCKS; i++) {
-      const klass = pillClass(i);
-      const matches = klass === "all";
+      const matches = pillClass(i) === "all";
       const cx = xs(i) + blkW / 2;
-      const y1 = rowYs.B + blkH + 36;
-      const y2 = rowYs.C + blkH - 12;
+      const y1 = rowYs.B + blkH + 36, y2 = rowYs.C + blkH - 12;
       if (matches) {
-        el("line", {
-          x1: cx, y1, x2: cx, y2,
-          stroke: "var(--kv-stroke)",
-          "stroke-width": 2,
-        }, svg);
-        const eqT = el("text", {
-          x: cx + 6, y: (y1 + y2) / 2 + 4,
-          class: "lbl lbl-tiny",
-          fill: "var(--kv-stroke)",
-        }, svg);
-        eqT.textContent = "=";
+        el("line", { x1: cx, y1, x2: cx, y2,
+          stroke: "var(--kv-stroke)", "stroke-width": 2 }, svg);
+        el("text", { x: cx + 6, y: (y1 + y2) / 2 + 4,
+          class: "lbl lbl-tiny", fill: "var(--kv-stroke)" }, svg).textContent = "=";
       } else {
-        // dashed red, with ✗
-        el("line", {
-          x1: cx, y1, x2: cx, y2,
-          stroke: "var(--recomp)",
-          "stroke-width": 2,
-          "stroke-dasharray": "4 3",
-        }, svg);
-        const cy = (y1 + y2) / 2;
+        el("line", { x1: cx, y1, x2: cx, y2, stroke: "var(--recomp)",
+          "stroke-width": 2, "stroke-dasharray": "4 3" }, svg);
+        const cy = (y1 + y2) / 2, r = 5;
         el("circle", { cx, cy, r: 8, fill: "#fff" }, svg);
-        const r = 5;
-        el("line", {
-          x1: cx - r, y1: cy - r, x2: cx + r, y2: cy + r,
-          stroke: "var(--recomp)", "stroke-width": 2,
-          "stroke-linecap": "round",
-        }, svg);
-        el("line", {
-          x1: cx - r, y1: cy + r, x2: cx + r, y2: cy - r,
-          stroke: "var(--recomp)", "stroke-width": 2,
-          "stroke-linecap": "round",
-        }, svg);
+        el("line", { x1: cx - r, y1: cy - r, x2: cx + r, y2: cy + r,
+          stroke: "var(--recomp)", "stroke-width": 2, "stroke-linecap": "round" }, svg);
+        el("line", { x1: cx - r, y1: cy + r, x2: cx + r, y2: cy - r,
+          stroke: "var(--recomp)", "stroke-width": 2, "stroke-linecap": "round" }, svg);
       }
     }
 
-    // --- bottom annotations --------------------------------------------
-    // Stack layout: pills (rowYs.C+blkH+~36) → annotation → @-arc → caveat
     const annotY = rowYs.C + blkH + 70;
-    const t = el("text", {
-      x: labelCol, y: annotY,
-      class: "lbl",
-      fill: picOn ? "var(--ink)" : "var(--recomp)",
-    }, svg);
-    t.textContent = picOn
-      ? "→ chunk + tail block hashes collide across A, B, C  ·  the cache reuses A's stored K/V bytes for those 5 lookups"
-      : "✗ without spans: every block downstream of the prefix change has a different hash, no cross-request reuse";
+    el("text", { x: labelCol, y: annotY, class: "lbl",
+      fill: crossOn ? "var(--ink)" : "var(--recomp)" }, svg).textContent = crossOn
+      ? "→ chunk reused across A,B,C; the cross boundary re-anchors the suffix to the prefix → req_C's tail MISSES (no cross-prefix reuse)"
+      : "✗ no cross boundary: the suffix chains through the NONE-rooted chunk → it collides across A,C → req_C wrongly reuses A's tail K/V";
 
-    // --- state readout --------------------------------------------------
-    const aHashes = Array.from({length: NUM_BLOCKS}, (_, i) => fakeHash(blockHashTag("A", i)));
-    const bHashes = Array.from({length: NUM_BLOCKS}, (_, i) => fakeHash(blockHashTag("B", i)));
-    const cHashes = Array.from({length: NUM_BLOCKS}, (_, i) => fakeHash(blockHashTag("C", i)));
-    const det = JSON.stringify(aHashes) === JSON.stringify(bHashes);
-    const fanIn = aHashes[2] === cHashes[2];
-    const tailShare = JSON.stringify(aHashes.slice(2)) === JSON.stringify(cHashes.slice(2));
-    const scopedDiv = aHashes.slice(0, 2).every((h, i) => h !== cHashes[i]);
-
-    const ok = (b) => b ? "✓ PASS" : "✗ FAIL";
-    const header = picOn
-      ? "spans: ON   VLLM_V1_SPANS_ENABLED=True · span_starts=[32]   ← what the test runs"
-      : "spans: OFF  VLLM_V1_SPANS_ENABLED=False / no span_starts    ← shown for contrast (test does not run this branch)";
     stateEl.textContent =
-      header + "\n" +
+      (crossOn
+        ? "SPANS-PC · span_starts=[32] · cross_span_starts=[64]   ← what the test runs\n"
+        : "SPANS-PC · span_starts=[32] · NO cross   ← contrast: the bug the cross prevents\n") +
+      "prompt = prefix(2) + PIC chunk(2) + suffix(3) + cold_suffix(1) = 8 blocks\n" +
+      "warmup: chunk, prefix_X, prefix_Y (each standalone)\n" +
       "\n" +
-      "structural test (block-hash equality):\n" +
-      `  req_a.block_hashes == req_b.block_hashes             ${ok(det)}\n` +
-      `  req_a.block_hashes[2] == req_c.block_hashes[2]       ${ok(fanIn)}    (chunk)\n` +
-      `  req_a.block_hashes[2:] == req_c.block_hashes[2:]     ${ok(tailShare)}    (chunk + tail)\n` +
-      `  req_a.block_hashes[0:2] != req_c.block_hashes[0:2]   ${ok(scopedDiv)}    (prefixes differ)\n` +
-      "\n" +
-      "e2e test (regression-pin · CURRENTLY FAILS) — H100, Qwen3-0.6B:\n" +
-      "  test_pic_tail_not_reused_across_prefixes_e2e\n" +
-      (picOn
-        ? "  step 0: warmup the chunk alone (llm.generate({prompt_token_ids: chunk}, max_tokens=1))\n" +
-          "    → cache gains 2 chunk K/V slots + decode-step block(s)\n" +
-          "  then req_A → req_B → req_C in mode SPANS-PC:\n" +
-          "    |warmup|=3 · |A|=10 · |B|=10 · |C|=13\n" +
-          "    A == B   ✓ (identical prompt → full reuse)\n" +
-          "    warmup ⊆ A, B, C   ✓ (chunk slot survives)\n" +
-          "    A ⊆ C    ✓ (no eviction)\n" +
-          "    |C \\ A| >= 5   ✗ FAIL  (observed: 3)\n" +
-          "      → req_C should add 2 prefix_Y blocks PLUS 3 fresh tail blocks\n" +
-          "        (tail K/V must NOT be reused across different prefixes -\n" +
-          "         cross-attention sees prefix_Y, not prefix_X).\n" +
-          "      → observed 3 new slots means vLLM silently reuses A's tail K/V\n" +
-          "        for C. The test is RED on purpose: it pins the correctness\n" +
-          "        gap until the cache lookup is fixed (cut hash chain at every\n" +
-          "        block, or force gap-policy recompute on cross-prefix hits)."
-        : "  spans off → no hash collision → C fills its own slots end-to-end, no reuse");
+      "real run on H100 (Qwen3-0.6B + Llama-3.1-8B): PASSED ✓\n" +
+      "  1. req_A chunk blocks hash == standalone chunk         ✓ (chunk reuse)\n" +
+      "  2. req_B cached == 112  (7 of 8 blocks)                ✓ (full reuse of A)\n" +
+      "  3. req_C evicts none of A's slots                      ✓\n" +
+      (crossOn
+        ? "  4. req_C cached == 64  (prefix_Y + chunk = 4 blocks)   ✓\n" +
+          "       the cross boundary re-anchors the suffix to prefix_Y, so the\n" +
+          "       suffix MISSES req_A's prefix_X-rooted tail → no cross-prefix reuse"
+        : "  4. without the cross boundary req_C would report cached == 112:\n" +
+          "       the suffix would chain through the NONE-rooted chunk, collide\n" +
+          "       across A/C, and silently reuse A's prefix_X tail K/V under prefix_Y");
 
-    // flip button label so it always describes the action (the *other* state)
     const btn = document.getElementById("t4-toggle-btn");
-    if (btn) btn.textContent = picOn ? "show with spans off" : "show with spans on";
+    if (btn) btn.textContent = crossOn
+      ? "show without cross boundary (the bug)" : "show with cross boundary (correct)";
   }
 
   document.querySelector('[data-action="t4-toggle"]').addEventListener("click", () => {
-    picOn = !picOn;
+    crossOn = !crossOn;
     render();
   });
   render();

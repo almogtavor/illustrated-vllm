@@ -215,14 +215,15 @@
      ========================================================= -->
 <section id="t4" class="step">
   <div class="step-head">
-    <span class="ribbon">test 4 · e2e · with warmup</span>
-    <h2>PIC spans line up <em>block hashes</em> for cross-request reuse</h2>
+    <span class="ribbon">test 4 · e2e · cross boundary</span>
+    <h2>a PIC chunk is reused across prefixes, but the <em>tail</em> is not</h2>
     <p class="claim">
       <code>test_pic_tail_not_reused_across_prefixes_e2e</code> (e2e):
-      pre-warm the PIC chunk, then run req_A / req_B / req_C and check
-      that the warmup slot(s) survive every request, B fully reuses A,
-      and req_C only adds the prefix_Y blocks - chunk bytes are reused
-      across A and C.
+      pre-warm the chunk and both prefixes, then run req_A / req_B / req_C
+      sharing one cache. The NONE-rooted chunk is reused across all three,
+      but <code>cross_span_starts=[64]</code> re-anchors the suffix to the
+      prefix - so req_C reuses only <code>prefix_Y + chunk</code> (4 blocks)
+      and recomputes its tail. No cross-prefix tail reuse.
     </p>
   </div>
 
@@ -236,39 +237,41 @@
   <div class="explainer">
     <p>
       The test snapshots the worker's KV cache (SHA-256 over each block's
-      K/V tensor bytes) between requests and also reads the engine's own
-      <code>num_cached_tokens</code> for req_B.
-      <code>req_A = prefix_X + chunk + suffix + cold_suffix</code>;
-      <code>req_B</code> is byte-identical to A with a different request_id;
+      K/V tensor bytes) between requests and reads the engine's
+      <code>num_cached_tokens</code>.
+      <code>req_A = prefix_X + chunk + suffix + cold_suffix</code> with
+      <code>span_starts=[32]</code>, <code>cross_span_starts=[64]</code>;
+      <code>req_B</code> is byte-identical to A (different request_id);
       <code>req_C = prefix_Y + chunk + suffix + cold_suffix</code> swaps the
-      prefix. The pin: req_B should report 7 cached blocks (chunk included),
-      req_C must not silently reuse A's tail K/V across a different prefix.
+      prefix. The pins: req_B reuses all of A (<code>cached == 112</code>, 7
+      blocks); req_C reuses only <code>prefix_Y + chunk</code>
+      (<code>cached == 64</code>, 4 blocks) and evicts none of A's slots.
     </p>
     <p>
-      <strong>Mechanism</strong> (<code>hash_block_tokens</code>,
-      <code>kv_cache_utils.py:555</code>): when <code>is_span_start=True</code>
-      for the block at <code>span_starts[i]</code>, the parent hash is
-      replaced with <code>NONE_HASH</code>. The chunk's hash then depends
-      only on <code>(NONE_HASH, chunk_tokens, extra_keys)</code>. Every
-      downstream block chains from that prefix-free root, so the entire
-      post-span tail hash-collides across A and C as long as
-      <code>chunk + tail</code> are byte-equal.
+      <strong>Mechanism.</strong> The span block (<code>span_starts[32]</code>)
+      is rooted at <code>NONE_HASH</code>, so the chunk's hash is prefix-free
+      and collides across A/B/C - that's the cross-prefix <em>chunk</em> reuse.
+      But the first suffix block carries <code>cross_span_starts=[64]</code>,
+      which folds the full preceding tokens back into its hash
+      (<code>extra_keys</code>), re-anchoring the suffix to the prefix. So
+      req_C's suffix hashes against <code>prefix_Y</code>, misses req_A's
+      <code>prefix_X</code>-rooted tail, and is recomputed. Without that cross
+      boundary the suffix would chain through the NONE-rooted chunk, collide
+      across A/C, and req_C would silently reuse A's tail K/V - the toggle
+      shows exactly that bug.
     </p>
     <p class="callout">
-      <strong>This test currently FAILS by design.</strong>
-      Only the chunk is marked PIC; tail blocks inherit a fan-in hash
-      because they chain through the chunk's hash. vLLM treats that as a
-      cache hit and silently hands req_C the tail K/V that req_A wrote,
-      even though req_C's cross-attention sees a different prefix. The
-      test asserts <code>|C \ A| &gt;= 5</code> (2 prefix_Y + 3 fresh tail
-      blocks); current vLLM gives <code>4</code>.
+      <strong>This test passes</strong> on both Qwen3-0.6B and Llama-3.1-8B:
+      <code>cached_b == 112</code>, <code>cached_c == 64</code>, and no slot
+      req_A wrote is evicted. The <code>cross_span_starts</code> boundary is
+      what makes it correct.
     </p>
   </div>
 
   <div class="viz-wrap">
     <div id="viz-t4"></div>
     <div class="controls">
-      <button data-action="t4-toggle" id="t4-toggle-btn">show with spans off</button>
+      <button data-action="t4-toggle" id="t4-toggle-btn">show without cross boundary (the bug)</button>
     </div>
     <div id="viz-t4-state" class="state"></div>
   </div>
