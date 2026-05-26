@@ -24,8 +24,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Pages
-        uses: actions/configure-pages@v4
+      # actions/configure-pages omitted: codeload cannot serve that repo right
+      # now, and Pages is already enabled (build_type: workflow) so it is a no-op.
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
