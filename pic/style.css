@@ -250,6 +250,36 @@ h1 .thin {
 
 .explainer .callout a { color: var(--recomp); }
 
+/* warmup note - a gentle inline aside explaining what is pre-cached
+   before the measured run. Kept visually quiet so it does not compete
+   with the illustration. */
+.warmup-note {
+  max-width: 65ch;
+  margin: 0 0 1.75rem;
+  padding: 0.5rem 0.8rem;
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+  background: #fffaf0;
+  border-left: 3px solid var(--pic-stroke);
+  border-radius: 2px;
+}
+
+.warmup-note .tag {
+  color: var(--pic-stroke);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  font-size: 0.68rem;
+  margin-right: 0.5rem;
+}
+
+.warmup-note code {
+  background: var(--bg-soft);
+  padding: 1px 5px;
+  border-radius: 3px;
+  color: var(--ink);
+}
+
 /* =========================================================
    Concepts grid
    ========================================================= */

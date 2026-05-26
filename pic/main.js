@@ -1091,18 +1091,257 @@ const T7 = (function () {
 })();
 
 // =============================================================
+// TEST 7 · unwarmed_pic_chunk_halts_prefix_cache_reuse
+// One 5-block prompt: prefix(2) + PIC chunk(2) + tail(1). Prefix-cache
+// reuse is a contiguous run from block 0; the unwarmed NONE_HASH-rooted
+// chunk is a miss that halts the run. Three cases cycle on the button.
+// =============================================================
+const T8 = (function () {
+  const root = document.getElementById("viz-t7");
+  const stateEl = document.getElementById("viz-t7-state");
+  // 0 prefix warmed · 1 cold · 2 reuse after the case-1 forward pass warmed it
+  let caseIdx = 0;
+
+  const CASES = [
+    {
+      title: "case 1 · prefix warmed, chunk never warmed",
+      // hit / miss-halt / computed-after-halt
+      states: ["hit", "hit", "halt", "after", "after"],
+      labels: ["prefix 0", "prefix 1", "chunk 0", "chunk 1", "tail"],
+      cached: 32,
+      note: "_warmup_prompt(prefix) only · chunk is NONE_HASH-rooted but no warmed source exists",
+    },
+    {
+      title: "case 2 · cold cache, nothing warmed",
+      states: ["halt", "after", "after", "after", "after"],
+      labels: ["prefix 0", "prefix 1", "chunk 0", "chunk 1", "tail"],
+      cached: 0,
+      note: "even block 0 misses → the run halts immediately",
+    },
+    {
+      title: "case 3 · different prompt, same chunk — forward pass warmed it",
+      states: ["hit", "hit", "hit", "hit", "halt"],
+      labels: ["other 0", "other 1", "chunk 0", "chunk 1", "tail"],
+      cached: 64,
+      note: "case-1's prefill stored the chunk under its NONE_HASH hashes → it now hits despite a fresh prefix",
+    },
+  ];
+
+  function render() {
+    const c = CASES[caseIdx];
+    const W = 940, H = 300;
+    const svg = svgRoot(root, W, H);
+
+    const blkW = 110, blkH = 46, gap = 16, x0 = 40;
+    const xs = i => x0 + i * (blkW + gap);
+    const yRow = 90;
+
+    drawText(svg, x0, 40, c.title, "lbl");
+
+    // span marker over the chunk start (block 2)
+    el("path", {
+      d: `M ${xs(2) - gap / 2},${yRow - 14} L ${xs(2) - gap / 2},${yRow + blkH + 14}`,
+      stroke: "var(--recomp)", "stroke-width": 1.5, "stroke-dasharray": "4 3",
+    }, svg);
+    drawText(svg, xs(2) - gap / 2 + 4, yRow - 18, "span_starts", "lbl lbl-tiny");
+
+    let haltAt = -1;
+    for (let i = 0; i < c.states.length; i++) {
+      const s = c.states[i];
+      // chunk blocks are PIC-yellow when not yet a confirmed hit
+      const isChunk = i === 2 || i === 3;
+      let kind, sub;
+      if (s === "hit") { kind = "kv"; sub = "HIT · reused"; }
+      else if (s === "halt") { kind = isChunk ? "pic" : "tok"; sub = "✗ MISS"; haltAt = i; }
+      else { kind = "tok"; sub = "computed"; }
+      drawBlock(svg, xs(i), yRow, blkW, blkH, kind, c.labels[i]);
+      drawText(svg, xs(i) + 6, yRow + blkH + 18, sub,
+        s === "hit" ? "lbl" : "lbl lbl-soft");
+    }
+
+    // halt bar: the contiguous run stops right before the first miss
+    if (haltAt >= 0) {
+      const hx = xs(haltAt) - gap / 2;
+      el("path", {
+        d: `M ${hx},${yRow - 30} L ${hx},${yRow + blkH + 40}`,
+        stroke: "var(--recomp)", "stroke-width": 2.5,
+      }, svg);
+      drawText(svg, hx + 6, yRow - 30,
+        haltAt === 0 ? "run halts at block 0" : "run halts here", "lbl");
+      // everything to the right is computed, not reused
+      if (haltAt < c.states.length - 1) {
+        drawText(svg, xs(haltAt + 1), yRow + blkH + 36,
+          "↑ computed by the forward pass (and stored for later)", "lbl lbl-tiny lbl-soft");
+      }
+    }
+
+    drawText(svg, x0, H - 26,
+      `num_cached_tokens = ${c.cached}` +
+      `  (${c.cached / BLOCK_SIZE} block${c.cached === BLOCK_SIZE ? "" : "s"} reused)`,
+      "lbl");
+
+    stateEl.textContent =
+      c.title + "\n" +
+      "  " + c.note + "\n\n" +
+      "mode SPANS-PC · prompt = prefix(2) + PIC chunk(2) + tail(1) · span_starts=[32]\n" +
+      `  → num_cached_tokens == ${c.cached}\n\n` +
+      "real run on H100 (Qwen3-0.6B + Llama-3.1-8B): 2 passed ✓\n" +
+      "  case 1 prefix-warmed  → cached == 32   ✓ (chunk miss halts the run)\n" +
+      "  case 2 cold           → cached == 0    ✓\n" +
+      "  case 3 reuse-after-fwd → cached == 64  ✓ (the missed chunk's own prefill warmed it)";
+
+    const btn = document.getElementById("t7-toggle-btn");
+    if (btn) btn.textContent = "next case (" + ((caseIdx + 1) % CASES.length + 1) + "/3)";
+  }
+
+  document.querySelector('[data-action="t7-toggle"]').addEventListener("click", () => {
+    caseIdx = (caseIdx + 1) % CASES.length;
+    render();
+  });
+  render();
+  return { render };
+})();
+
+// =============================================================
+// TEST 8 · large_gap_length_does_not_livelock
+// LL-FULL, span_starts=[0], 64-block prompt, batch budget 512 tokens.
+// The gap covers the whole cached prefix; if gap_overhead >= budget the
+// scheduler computes num_new_tokens <= 0 forever. Stepper + buggy/fixed
+// toggle shows the livelock vs. the bounded, terminating schedule.
+// =============================================================
+const T9 = (function () {
+  const root = document.getElementById("viz-t8");
+  const stateEl = document.getElementById("viz-t8-state");
+  let step = 0;
+  let buggy = false;
+  const STEPS = [
+    "step 0 · warmup: cold prefill caches all 64 blocks (1024 tokens)",
+    "step 1 · re-run hits the whole prefix; LL-FULL opens gap (0, 1024)",
+    "step 2 · scheduler tiles the gap against the 512-token batch budget",
+    "step 3 · verdict",
+  ];
+
+  const NUM_BLOCKS = 64;
+  const BUDGET_BLOCKS = 32; // 512 tokens / 16
+
+  function render() {
+    const W = 940, H = 320;
+    const svg = svgRoot(root, W, H);
+
+    const x0 = 30, barW = 880, barH = 40, yBar = 80;
+    const cellW = barW / NUM_BLOCKS;
+
+    drawText(svg, x0, 44, "prompt · 64 blocks = 1024 tokens", "lbl");
+
+    // the 64-block prefix bar
+    for (let i = 0; i < NUM_BLOCKS; i++) {
+      const cached = step >= 1;
+      el("rect", {
+        x: x0 + i * cellW, y: yBar, width: cellW - 0.6, height: barH,
+        rx: 1,
+        class: (cached ? "kv" : "tok") + "-rect",
+      }, svg);
+    }
+    // span_starts=[0] marker at the very start
+    el("path", {
+      d: `M ${x0},${yBar - 12} L ${x0},${yBar + barH + 12}`,
+      stroke: "var(--recomp)", "stroke-width": 2, "stroke-dasharray": "4 3",
+    }, svg);
+    drawText(svg, x0 + 4, yBar - 16, "span_starts = [0]", "lbl lbl-tiny");
+
+    // gap interval over the whole prefix (step >= 1)
+    if (step >= 1) {
+      el("rect", {
+        x: x0 - 3, y: yBar - 5, width: barW + 6, height: barH + 10,
+        class: "gap-rect", rx: 3,
+      }, svg);
+      drawText(svg, x0 + barW - 160, yBar - 16, "gap = (0, 1024)", "lbl lbl-tiny");
+    }
+
+    // budget window + per-step accounting (step >= 2)
+    if (step >= 2) {
+      const yB = yBar + barH + 50;
+      drawText(svg, x0, yB - 12, "one scheduler step · batch budget = 512 tokens", "lbl");
+      // budget window
+      el("rect", {
+        x: x0, y: yB, width: BUDGET_BLOCKS * cellW, height: 30,
+        fill: "none", stroke: "var(--blk-stroke)", "stroke-width": 1.5, rx: 2,
+      }, svg);
+      drawText(svg, x0 + 4, yB + 46, "512-token budget", "lbl lbl-tiny lbl-soft");
+
+      if (buggy) {
+        // gap_overhead fills the entire budget -> 0 tokens left
+        el("rect", {
+          x: x0, y: yB, width: BUDGET_BLOCKS * cellW, height: 30,
+          class: "recomp-rect", rx: 2,
+        }, svg);
+        drawText(svg, x0 + BUDGET_BLOCKS * cellW + 10, yB + 20,
+          "gap_overhead ≥ 512  →  num_new_tokens ≤ 0", "lbl");
+        drawText(svg, x0 + BUDGET_BLOCKS * cellW + 10, yB + 38,
+          "request never advances · ↻ livelock", "lbl lbl-soft");
+      } else {
+        // overhead capped -> leaves room for real new tokens
+        const ovW = (BUDGET_BLOCKS - 4) * cellW;
+        el("rect", {
+          x: x0, y: yB, width: ovW, height: 30, class: "recomp-rect", rx: 2,
+        }, svg);
+        el("rect", {
+          x: x0 + ovW, y: yB, width: 4 * cellW, height: 30, class: "kv-rect", rx: 2,
+        }, svg);
+        drawText(svg, x0 + BUDGET_BLOCKS * cellW + 10, yB + 20,
+          "gap_overhead capped  →  num_new_tokens > 0", "lbl");
+        drawText(svg, x0 + BUDGET_BLOCKS * cellW + 10, yB + 38,
+          "request makes progress every step · terminates", "lbl lbl-soft");
+      }
+    }
+
+    stateEl.textContent =
+      STEPS[step] + "\n" +
+      "  toggle: " + (buggy ? "BUGGY — livelock" : "FIXED — bounded overhead") + "\n\n" +
+      (step >= 3
+        ? "mode LL-FULL · span_starts=[0] · 1024 tokens · max_num_batched_tokens=512\n\n" +
+          "  buggy:  gap_overhead >= max_num_batched_tokens every step\n" +
+          "          → num_new_tokens <= 0 → generate() never returns ✗ (timeout)\n" +
+          "  fixed:  overhead bounded so each step schedules > 0 new tokens\n" +
+          "          → generate() returns within 60s ✓\n\n" +
+          "  assert done.wait(timeout=60)   ✓ PASS (engine did not livelock)"
+        : "");
+
+    const btn = document.getElementById("t8-toggle-btn");
+    if (btn) btn.textContent = buggy ? "show fixed (terminates)" : "show buggy (livelock)";
+  }
+
+  document.querySelector('[data-action="t8-step"]').addEventListener("click", () => {
+    step = (step + 1) % STEPS.length;
+    render();
+  });
+  document.querySelector('[data-action="t8-toggle"]').addEventListener("click", () => {
+    buggy = !buggy;
+    if (step < 2) step = 2;
+    render();
+  });
+  document.querySelector('[data-action="t8-reset"]').addEventListener("click", () => {
+    step = 0;
+    render();
+  });
+  render();
+  return { render };
+})();
+
+// =============================================================
 // Re-render on resize so SVGs scale crisply with viewBox
 // =============================================================
 let resizeTimer;
 window.addEventListener("resize", () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
-    T1.render();
     T2.render();
     T3.render();
     T4.render();
     T5.render();
     T6.render();
     T7.render();
+    T8.render();
+    T9.render();
   }, 120);
 });

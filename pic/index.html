@@ -13,7 +13,7 @@
     <p class="eyebrow">vLLM · spans · Legolink</p>
     <h1>PIC / Legolink<br/><span class="thin">visualized</span></h1>
     <p class="lede">
-      An interactive walk-through of the six tests that pin down how
+      An interactive walk-through of the eight tests that pin down how
       <em>position-invariant chunks</em>, <em>span boundaries</em>, and the
       <em>Legolink gap policy</em> behave inside vLLM's V1 KV cache.
     </p>
@@ -36,6 +36,8 @@
     <li><a href="#t4">4 · pic_spans_preserve_prefix_caching</a></li>
     <li><a href="#t5">5 · partial_recompute_within_gap</a></li>
     <li><a href="#t6">6 · ll_full_equals_fr</a></li>
+    <li><a href="#t7">7 · unwarmed_chunk_halts_reuse</a></li>
+    <li><a href="#t8">8 · large_gap_no_livelock</a></li>
   </ol>
 </nav>
 
@@ -97,6 +99,14 @@
     </p>
   </div>
 
+  <p class="warmup-note"><span class="tag">warmup</span>
+    two standalone <code>generate(..., max_tokens=1)</code> calls:
+    <code>_warmup_prompt(prefix)</code> caches the prefix, and
+    <code>_warmup_prompt(span)</code> caches the span <em>without</em> any
+    prefix - so its slot holds context-free (stale) K/V. The measured LL-32
+    request then hits both, and the gap recompute is what refreshes the span.
+  </p>
+
   <div class="explainer">
     <p>
       "Happens-after" is not directly observable, so the test proves it by
@@ -136,6 +146,13 @@
     </p>
   </div>
 
+  <p class="warmup-note"><span class="tag">warmup</span>
+    <code>_warmup_prompt(prefix[0:32])</code> then
+    <code>_warmup_prompt(chunk)</code> - the 16-token chunk is generated alone,
+    so it lands in the cache under its <code>NONE_HASH</code>-rooted hash. That
+    standalone slot is exactly what the marked run's block 2 is able to hit.
+  </p>
+
   <div class="explainer">
     <p>
       The same 64 tokens are hashed twice: once as a baseline, once with
@@ -170,6 +187,12 @@
     </p>
   </div>
 
+  <p class="warmup-note"><span class="tag">warmup</span>
+    one <code>_warmup_prompt(prompt)</code> pass over the full prompt primes
+    the cache, so on the measured run both occurrences of the 2-block span can
+    reach a cached slot before the LL-16 replay re-runs them.
+  </p>
+
   <div class="explainer">
     <p>
       This pins the in-prompt case: one prompt can fan into the same warmed
@@ -202,6 +225,13 @@
       across A and C.
     </p>
   </div>
+
+  <p class="warmup-note"><span class="tag">warmup</span>
+    three sequential <code>_warmup_prompt</code> calls -
+    <code>chunk</code>, <code>prefix_X</code>, <code>prefix_Y</code> - so the
+    standalone chunk slot exists before req_A, and both prefixes are cached.
+    The chunk is warmed alone, which is what lets it hit across both prefixes.
+  </p>
 
   <div class="explainer">
     <p>
@@ -261,6 +291,13 @@
     </p>
   </div>
 
+  <p class="warmup-note"><span class="tag">warmup</span>
+    <code>_warmup_prompt(span)</code> then <code>_warmup_prompt(prefix)</code>
+    seed the cache; the span is warmed standalone, so its slot holds stale
+    context-free K/V. The replay then hits, and the gap recompute is bounded
+    to refreshing at most the in-gap blocks - the rest stay as warmed.
+  </p>
+
   <div class="explainer">
     <p>
       The span (4 blocks) is pre-warmed as a standalone request, so its
@@ -303,6 +340,13 @@
     </p>
   </div>
 
+  <p class="warmup-note"><span class="tag">warmup</span>
+    no explicit <code>_warmup_prompt</code> here - the warmup is implicit: each
+    LL-FULL mode runs the prompt once cold (that first pass fills the cache),
+    then replays it. The replay is what reports <code>num_cached_tokens == 48</code>
+    and exercises the gap-policy-after-a-real-hit path.
+  </p>
+
   <div class="explainer">
     <p>
       The five modes intentionally cover every "should be a no-op" lever in
@@ -325,6 +369,105 @@
       <button data-action="t6-reset">reset</button>
     </div>
     <div id="viz-t6-state" class="state"></div>
+  </div>
+</section>
+
+<!-- =========================================================
+     TEST 7 · unwarmed PIC chunk halts prefix-cache reuse
+     ========================================================= -->
+<section id="t7" class="step">
+  <div class="step-head">
+    <span class="ribbon">test 7 · e2e · with warmup</span>
+    <h2>an <em>unwarmed</em> PIC chunk is a cache miss that halts the run</h2>
+    <p class="claim"><code>test_unwarmed_pic_chunk_halts_prefix_cache_reuse_e2e</code><br/>
+      Mode <code>SPANS-PC</code>. The prompt is <code>prefix (2 blk) + PIC
+      chunk (2 blk) + tail (1 blk)</code> with <code>span_starts=[32]</code>.
+      A PIC chunk block is <code>NONE_HASH</code>-rooted, so it can only hit a
+      prior identical <em>standalone</em>-chunk warmup - which this test
+      deliberately never runs. The miss breaks the contiguous prefix-cache run
+      right at the chunk: nothing after it can be reused.
+    </p>
+  </div>
+
+  <p class="warmup-note"><span class="tag">warmup</span>
+    case 1 warms <em>only</em> <code>_warmup_prompt(prefix)</code> - the chunk
+    is never warmed. Case 2 warms nothing (cold). The third panel shows the
+    twist: the case-1 measured run's own prefill <em>computes and stores</em>
+    the chunk under its <code>NONE_HASH</code> hashes, so a later differently-
+    surrounded prompt sharing only that chunk now hits it
+    (<code>_warmup_prompt(other_prefix)</code> warms just the new prefix).
+  </p>
+
+  <div class="explainer">
+    <p>
+      Prefix-cache reuse is a <strong>contiguous run</strong> of hits from
+      block 0. The chunk's hash is always computed - rooting it at
+      <code>NONE_HASH</code> is just keying - but with no warmed source there
+      is nothing in the pool to match, so it is a miss. The run stops there:
+      <code>prefix warmed → cached == 32</code> (only the 2 prefix blocks),
+      <code>cold → cached == 0</code>. Crucially, that missed chunk is then
+      computed by the forward pass and stored, so the forward pass itself
+      <em>is</em> a warmup for any later prompt carrying the same chunk -
+      the third case confirms it with <code>cached == 64</code> (prefix + chunk).
+    </p>
+  </div>
+
+  <div class="viz-wrap">
+    <div id="viz-t7"></div>
+    <div class="controls">
+      <button data-action="t7-toggle" id="t7-toggle-btn">next case</button>
+    </div>
+    <div id="viz-t7-state" class="state"></div>
+  </div>
+</section>
+
+<!-- =========================================================
+     TEST 8 · large gap_length must not livelock the scheduler
+     ========================================================= -->
+<section id="t8" class="step">
+  <div class="step-head">
+    <span class="ribbon">test 8 · runtime · liveness</span>
+    <h2>a huge gap must not <em>livelock</em> the scheduler</h2>
+    <p class="claim"><code>test_large_gap_length_does_not_livelock_e2e</code><br/>
+      Mode <code>LL-FULL</code> with <code>span_starts=[0]</code> on a
+      <code>1024</code>-token (64-block) prompt and
+      <code>max_num_batched_tokens=512</code>. The gap spans the whole cached
+      prefix, so its per-step <em>gap_overhead</em> can equal or exceed the
+      batch budget - then every scheduler step computes
+      <code>num_new_tokens &lt;= 0</code> and the request never advances. The
+      test runs <code>generate</code> on a daemon thread and asserts it returns
+      within a 60s timeout: red if the engine livelocks.
+    </p>
+  </div>
+
+  <p class="warmup-note"><span class="tag">warmup</span>
+    <code>_warmup_prompt(prompt)</code> does one cold prefill that caches all
+    64 blocks. That full cache is the precondition for the bug: the measured
+    re-run hits the entire prefix, which is exactly what makes the gap cover
+    1024 tokens and risk starving the 512-token batch budget.
+  </p>
+
+  <div class="explainer">
+    <p>
+      The danger is a <strong>liveness</strong> bug, not a correctness one.
+      When the gap re-prefills a prefix larger than one batch, the scheduler
+      must tile it across steps and still leave room for at least one new
+      token each step. If <em>gap_overhead</em> alone fills the budget,
+      <code>num_new_tokens</code> clamps to <code>&lt;= 0</code> forever and
+      the request spins without progress. The fix caps the overhead so each
+      step makes headway; the test pins it behaviorally - the call must simply
+      <em>return</em>.
+    </p>
+  </div>
+
+  <div class="viz-wrap">
+    <div id="viz-t8"></div>
+    <div class="controls">
+      <button data-action="t8-step">▶ next step</button>
+      <button data-action="t8-toggle" id="t8-toggle-btn">show buggy (livelock)</button>
+      <button data-action="t8-reset">reset</button>
+    </div>
+    <div id="viz-t8-state" class="state"></div>
   </div>
 </section>
 
