@@ -1109,12 +1109,23 @@ const T8 = (function () {
       cached: 64,
       note: "_warmup_prompt(prefix_c) → prefix hits and the NONE_HASH chunk hits too; only the fresh tail misses",
     },
+    {
+      title: "D · bit-exact check — in-prompt span vs standalone chunk",
+      compare: true,
+      note: "is A's prefill of the span position-invariant? compare its K/V to the chunk computed alone",
+    },
   ];
 
   function render() {
     const c = CASES[caseIdx];
     const W = 940, H = 300;
     const svg = svgRoot(root, W, H);
+
+    const btn = document.getElementById("t7-toggle-btn");
+    if (btn) btn.textContent = "next case (" + ((caseIdx + 1) % CASES.length + 1) +
+      "/" + CASES.length + ")";
+
+    if (c.compare) { renderCompare(svg, W, H); return; }
 
     const blkW = 110, blkH = 46, gap = 16, x0 = 40;
     const xs = i => x0 + i * (blkW + gap);
@@ -1182,10 +1193,52 @@ const T8 = (function () {
       "real run on H100 (Qwen3-0.6B + Llama-3.1-8B):\n" +
       "  A cold          → cached == 0   ✓ full prefill, chunk stored NONE_HASH-rooted\n" +
       "  B new prefix    → cached == 0   ✓ block 0 misses, run halts, no reuse\n" +
-      "  C warmed prefix → cached == 64  ✓ prefix + chunk both reused";
+      "  C warmed prefix → cached == 64  ✓ prefix + chunk both reused\n" +
+      "  D bit-exact span → ✗ FAIL  (see case D: span is not position-invariant)";
+  }
 
-    const btn = document.getElementById("t7-toggle-btn");
-    if (btn) btn.textContent = "next case (" + ((caseIdx + 1) % CASES.length + 1) + "/3)";
+  // Case D: the 4th check - is A's in-prompt span K/V bit-identical to the
+  // chunk computed standalone? (Captured from a second engine.)
+  function renderCompare(svg, W, H) {
+    drawText(svg, 40, 40, CASES[caseIdx].title, "lbl");
+    const bw = 230, bh = 74, y = 96;
+    const lx = 70, rx = W - 70 - bw;
+
+    drawText(svg, lx, y - 14, "standalone chunk", "lbl");
+    drawBlock(svg, lx, y, bw, bh, "kv", "K/V");
+    drawText(svg, lx, y + bh + 18, "positions 0..31 · no prefix", "lbl lbl-tiny lbl-soft");
+    drawText(svg, lx, y + bh + 32, "(separate engine)", "lbl lbl-tiny lbl-soft");
+
+    drawText(svg, rx, y - 14, "in-prompt span (A's cold prefill)", "lbl");
+    drawBlock(svg, rx, y, bw, bh, "recomp", "K/V′");
+    drawText(svg, rx, y + bh + 18, "positions 32..63 · attends prefix_a", "lbl lbl-tiny lbl-soft");
+    drawText(svg, rx, y + bh + 32, "(layer 1, prefix-dependent)", "lbl lbl-tiny lbl-soft");
+
+    // big "≠" between the two blocks, with an ✗ badge
+    const cx = (lx + bw + rx) / 2, cy = y + bh / 2;
+    drawText(svg, cx - 8, cy + 8, "≠", "lbl");
+    el("circle", { cx, cy: cy + 34, r: 9, fill: "#fff",
+      stroke: "var(--recomp)", "stroke-width": 2 }, svg);
+    for (const [dx1, dy1, dx2, dy2] of [[-4, -4, 4, 4], [-4, 4, 4, -4]]) {
+      el("line", { x1: cx + dx1, y1: cy + 34 + dy1, x2: cx + dx2, y2: cy + 34 + dy2,
+        stroke: "var(--recomp)", "stroke-width": 2, "stroke-linecap": "round" }, svg);
+    }
+
+    drawText(svg, 40, H - 26,
+      "torch.equal(in-prompt, standalone) → False  ✗  the cold-prefill span is NOT position-invariant",
+      "lbl");
+
+    stateEl.textContent =
+      "D · 4th check — bit-exact span K/V\n" +
+      "  the span is marked span_starts=[32], so its hash is NONE-rooted (prefix-free),\n" +
+      "  but its K/V is still computed by normal causal attention over prefix_a.\n\n" +
+      "  inprompt = _block_kv(A's chunk blocks)   # positions 32..63, after prefix_a\n" +
+      "  standalone = _block_kv(chunk alone)      # positions 0..31, separate engine\n" +
+      "  assert torch.equal(inprompt, standalone)\n\n" +
+      "real run on H100 — FAILS on both Qwen3-0.6B and Llama-3.1-8B:\n" +
+      "  the in-prompt span attends prefix_a → its K/V differs (grossly, not 1 bit)\n" +
+      "  → a cold-prefill PIC span is context-aware, only the copy/warmup path is\n" +
+      "    prefix-free. This 4th check pins that gap (currently red by design).";
   }
 
   document.querySelector('[data-action="t7-toggle"]').addEventListener("click", () => {
